@@ -93,7 +93,7 @@ class NewCase(BaseModel):
 
 class DiscoverRequest(BaseModel):
     query: str = Field(default="refund OR return OR order OR invoice", min_length=1, max_length=300)
-    max_results: int = Field(default=5, ge=1, le=20)
+    max_results: int = Field(default=15, ge=1, le=25)
 
 
 class FollowupCheckRequest(BaseModel):
@@ -370,11 +370,13 @@ def n8n_callback(
 
 @app.post("/api/cases/discover")
 def discover_from_gmail(item: DiscoverRequest | None = None) -> dict[str, Any]:
-    _require_live_gmail(get_settings())
+    settings = get_settings()
+    _require_live_gmail(settings)
     req = item or DiscoverRequest()
     found = mcp("gmail_read", "search_messages", {"query": req.query, "max_results": req.max_results})
     messages = found.get("messages", [])
     existing_cases = mcp("lifeledger", "get_cases").get("cases", [])
+    own_email = (settings.gmail_connected_email or "").strip().lower()
 
     seen_msg_ids: set[str] = set()
     by_sender: dict[str, dict[str, Any]] = {}
@@ -395,13 +397,13 @@ def discover_from_gmail(item: DiscoverRequest | None = None) -> dict[str, Any]:
     # Process oldest-first so the earliest email creates the case and newer ones attach as updates
     for msg in reversed(messages):
         msg_id = msg.get("id")
-        if not msg_id or msg_id in seen_msg_ids:
+        sender_email_key = (msg.get("sender_email") or "").strip().lower()
+        if not msg_id or msg_id in seen_msg_ids or (own_email and sender_email_key == own_email):
             skipped += 1
             continue
 
         merchant = (msg.get("merchant") or msg.get("sender_email") or "Unknown sender").strip()
         sender_key = merchant.lower()
-        sender_email_key = (msg.get("sender_email") or "").strip().lower()
         existing_case = by_sender.get(sender_key) or (by_sender.get(sender_email_key) if sender_email_key else None)
 
         if existing_case:
@@ -478,15 +480,18 @@ def create_case(item: NewCase) -> dict[str, Any]:
 
 @app.post("/api/cases/check")
 def check_case_updates(item: FollowupCheckRequest) -> dict[str, Any]:
-    _require_live_gmail(get_settings())
+    settings = get_settings()
+    _require_live_gmail(settings)
     case = _find_case(item.case_id)
     query = (item.query or "").strip()
     if not query:
         parts = [p for p in (case.get("order_id"), case.get("merchant")) if p]
-        query = " ".join(parts) if parts else case.get("title", "refund")
+        query = " OR ".join(f'"{p}"' for p in parts) if parts else case.get("title", "refund")
     seen_ids = [case.get("source_ref")] + [e.get("source_ref") for e in case.get("evidence", [])]
     exclude_ids = [str(x) for x in seen_ids if x]
-    email = mcp(
+    own_email = (settings.gmail_connected_email or "").strip().lower()
+
+    res = mcp(
         "gmail_read",
         "check_refund_update",
         {
@@ -494,8 +499,15 @@ def check_case_updates(item: FollowupCheckRequest) -> dict[str, Any]:
             "query": query,
             "exclude_ids": exclude_ids,
         },
-    ).get("email")
-    if email:
+    )
+    emails = res.get("emails") or ([res["email"]] if res.get("email") else [])
+    emails = [e for e in emails if not (own_email and (e.get("sender_email") or "").strip().lower() == own_email)]
+
+    if not emails:
+        return mcp("lifeledger", "record_followup_check", {"case_id": item.case_id, "email": None})
+
+    last_res: dict[str, Any] = {}
+    for email in emails:
         analysis = analyze_email_meaning(
             subject=email.get("subject", ""),
             body=email.get("body", ""),
@@ -505,7 +517,8 @@ def check_case_updates(item: FollowupCheckRequest) -> dict[str, Any]:
         email["intent"] = analysis["intent"]
         email["meaning_summary"] = analysis["summary"]
         email["analyzer"] = analysis["analyzer"]
-    return mcp("lifeledger", "record_followup_check", {"case_id": item.case_id, "email": email})
+        last_res = mcp("lifeledger", "record_followup_check", {"case_id": item.case_id, "email": email})
+    return last_res
 
 
 @app.get("/api/sla/drift")
@@ -620,7 +633,10 @@ def send_gmail_draft(item: DraftDeliveryRequest) -> dict[str, Any]:
 
 @app.post("/api/cases/verify")
 def verify(item: CaseId) -> dict[str, Any]:
-    return mcp("lifeledger", "verify_completion", {"case_id": item.case_id, "user_confirmed": True})
+    res = mcp("lifeledger", "verify_completion", {"case_id": item.case_id, "user_confirmed": True})
+    if not res.get("verified"):
+        raise HTTPException(status_code=400, detail=res.get("reason", "Verification failed"))
+    return res
 
 
 @app.post("/api/cases/reset")

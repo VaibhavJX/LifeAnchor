@@ -282,6 +282,15 @@ def execute(name: str, a: dict[str, Any]) -> dict[str, Any]:
                 result = "No new email update found in Gmail."
             elif order_mismatch or amount_mismatch:
                 c["status"] = "waiting"
+                c["evidence"].append(
+                    {
+                        "source_ref": em.get("id"),
+                        "type": "mismatch_order_or_amount",
+                        "subject": em.get("subject", ""),
+                        "summary": f"Mismatch (order={em.get('order_id')}, amount={em.get('amount')})",
+                        "observed_at": now(),
+                    }
+                )
                 result = "Confirmation mismatch (order ID or amount differs). Keep case open."
             elif intent == "refund_denied":
                 c["status"] = "waiting"
@@ -386,8 +395,9 @@ def execute(name: str, a: dict[str, Any]) -> dict[str, Any]:
             save(con, is_pg, c)
             return {"status": new_status, "sent": mode == "sent", "case_status": c["status"]}
         if name == "verify_completion":
-            if not c["evidence"]:
-                return {"status": c["status"], "verified": False, "reason": "No matching evidence"}
+            valid_evidence = [e for e in c["evidence"] if e.get("type") != "mismatch_order_or_amount"]
+            if not valid_evidence:
+                return {"status": c["status"], "verified": False, "reason": "No matching confirmation evidence yet"}
             if not a.get("user_confirmed"):
                 return {"status": c["status"], "verified": False, "reason": "User receipt confirmation needed"}
             c["user_confirmed"] = 1

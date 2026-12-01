@@ -368,16 +368,27 @@ function render(){
   </div>
   ${slaInfo?`<div class="label">SLA Status</div><div>${clean(slaInfo.recommended_action)}</div>`:""}
   <div class="label">Summary</div><div>${clean(c.description||"No details")}</div>
-  <hr class="rule">
-  <h2 style="margin-bottom:8px">Follow-up &amp; Drafts</h2>
-  <div class="field"><input id="checkQuery" placeholder="Optional Gmail query override (default: order/merchant)"></div>
-  <div class="btn-row">
-    <button class="btn primary" id="check" ${gmailLive?"":'disabled title="Connect Gmail first"'}>Check Gmail for updates</button>
-    <button class="btn" id="draft">Prepare Gemini draft</button>
-    ${c.status==="awaiting_user_confirmation"?'<button class="btn primary" id="verify">✓ I confirm receipt</button>':""}
-  </div>`;
+  const lastDelivered=state.actions.find(x=>x.case_id===c.id&&(x.status==="sent"||x.status==="gmail_draft_created"));
+  if(c.status==="resolved"){
+    html+=`<hr class="rule"><div class="pill resolved" style="display:inline-block;padding:7px 12px">✓ Verified &amp; Resolved</div>`;
+  }else{
+    html+=`<hr class="rule">
+    <h2 style="margin-bottom:8px">Follow-up &amp; Drafts</h2>
+    <div class="field"><input id="checkQuery" placeholder="Optional Gmail query override (default: order or merchant)"></div>
+    <div class="btn-row">
+      <button class="btn primary" id="check" ${gmailLive?"":'disabled title="Connect Gmail first"'}>Check Gmail for updates</button>
+      <button class="btn" id="draft">Prepare Gemini draft</button>
+      ${c.status==="awaiting_user_confirmation"?'<button class="btn primary" id="verify">✓ I confirm receipt</button>':""}
+    </div>`;
+    if(c.status!=="awaiting_user_confirmation"){
+      html+=`<div class="empty" style="margin-top:8px">Waiting for a matching refund-issued or bank-credited email before final verification.</div>`;
+    }
+    if(lastDelivered){
+      html+=`<div class="empty" style="margin-top:8px;color:var(--ok)">✓ Latest draft status: ${clean(lastDelivered.status.replaceAll("_"," "))}</div>`;
+    }
+  }
 
-  const action=state.actions.find(x=>x.case_id===c.id&&(x.status==="pending"||x.status==="approved_not_sent"));
+  const action=c.status==="resolved"?null:state.actions.find(x=>x.case_id===c.id&&(x.status==="pending"||x.status==="approved_not_sent"));
   if(action){
     html+=`<hr class="rule"><div class="label">Follow-up draft (${clean(action.status.replaceAll("_"," "))})</div>
       <div class="field"><input id="draftTo" type="email" placeholder="Recipient email"></div>
@@ -456,7 +467,7 @@ $("caseFilter").oninput=render;
 $("discover").onclick=async()=>{
   try{
     const q=$("discoverQuery").value.trim()||"refund OR return OR order OR invoice";
-    const r=await api("/api/cases/discover",{query:q,max_results:5});
+    const r=await api("/api/cases/discover",{query:q,max_results:15});
     if(r.case_id)selected=r.case_id;
     await refresh();
     note(`Scanned ${r.scanned} Gmail messages: created ${r.created_count}, updated ${r.updated_count||0}, skipped ${r.skipped_count}`);

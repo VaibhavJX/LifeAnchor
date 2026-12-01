@@ -1,5 +1,8 @@
 # Member 1 Phase 4 integration audit
 
+> The initial audit below is historical. See the [focused retest](#focused-retest)
+> for current HTTP results, gate status, and reproduction commands.
+
 Audit date 2026-12-01. Gmail operations used synthetic fixtures. OAuth coverage
 used fake credentials and mocked HTTP. PostgreSQL ran in a fresh loopback-only
 cluster under the ignored local environment.
@@ -312,3 +315,145 @@ try {
 The [live result above](#live-gemini-cross-module-result) covers the synthetic
 component workflow. The API suite supplies the separate HTTP and storage
 evidence. Previous phase live checks are recorded in the Member 1 contract.
+
+## Focused retest
+
+The December 1, 2026 retest fetched the three feature heads once and used the
+following immutable baseline.
+
+| Remote branch | Tested commit |
+| --- | --- |
+| feat/m1-gemini-voice | d0e072ff30675243ea7704d6569517c85fe41558 |
+| feat/m2-gmail-qa | 52da139a4eff00136da7380646690c35fbfb5d59 |
+| member-3 | 91d8f2a2002fb3d63f14d6cb581f62434d8bd73f |
+
+Member 3's detached checkout already contained the exact Member 2 Gmail
+contract and fixture implementation. The only difference under `backend/ai`
+was Member 3's optional `explain_proofgap(..., use_provider=False)`, which
+selects the same local renderer without a provider attempt. Existing
+two-argument calls retain their behavior. The FastAPI caller uses the option,
+so the HTTP tests used Member 3's combined checkout directly. Member 1's
+component regressions ran separately from its feature checkout. See
+[Member 3's Gate 2 integration notes](https://github.com/VaibhavJX/LifeAnchor/blob/91d8f2a2002fb3d63f14d6cb581f62434d8bd73f/docs/member-3-gate-2-integration.md).
+
+### HTTP outcomes
+
+FastAPI TestClient dispatched authenticated requests through the real ASGI
+routes. Gmail and LifeLedger used their actual MCP subprocesses, and LifeLedger
+used a fresh loopback PostgreSQL database migrated through `932cfae0f419`.
+Offline tests replaced the Gemini SDK response boundary. Intent validation,
+evidence extraction and grounding, ProofGap, data writes, and rendering used
+the real implementations.
+
+| Check | Result |
+| --- | --- |
+| Actor, source and nested wrapper | The authenticated UUID reached the bridge as a string outside tool arguments. Canonical Gmail `search_messages` and `get_message` ran in fixture mode. The nested message passed through Member 2's adapter with `fixture_demo`. Conflicting wrapper and message modes returned 502 before extraction or case writes. |
+| Creation and refresh | “Track my ₹2,499 headphone refund for order #1042” stored order 1042 and exactly 249900 INR minor units. The return advanced to `RETURN_ACKNOWLEDGED`. The merchant claim advanced it to `CLAIMED_PROCESSING`, with receipt still unestablished. Invalid or unavailable Gemini evidence returned 502 or 503 and left no case. The HTTP path left an amount requiring rounding unset. |
+| Persisted proof and provenance | A read returned the saved ProofGap object and passed it to Member 1's narrator. All three evidence rows had a separate `gmail_provenance` record with matching source ID, `fixture_demo`, null authentication results, and no email content in that record. |
+| Mismatches and bank evidence | The actual partial refund of INR 1499 produced `DISCREPANCY_FLAGGED`. The order 9999 fixture was excluded by the order-anchored search. Deliberately admitting that hit at the search boundary exercised the actual nested detail, grounding and ProofGap `order_mismatch` rejection. The canonical INR 2499 credit had neither an independent reference nor trusted authentication. It remained separate evidence and left the outcome at `CLAIMED_PROCESSING`. The component suite separately verified rejection of a same-amount credit with an unrelated transaction reference. |
+| Draft and confirmation | The editable preview included order 1042 and ₹2,499.00. Approval persisted the edited body and returned `sent:false`. Explicit owner confirmation advanced the synthetic case to `USER_CONFIRMED_RESOLVED` with `simulated:true` and `real_case_can_close:false`. A regular manual case refused fixture evidence and fixture receipt confirmation. |
+| Transaction and timeout boundaries | PostgreSQL showed no other active transaction at each instrumented Gemini boundary in the successful HTTP path. The configured workflow timeout is 115 seconds, the AI retry budget remains 47 seconds, and evidence requests run concurrently in a batch of up to five. The narrator is capped by the time remaining. Member 3's stalled-provider test returned 504 without creating a case. This exercises cancellation of an awaited provider call. |
+
+The canonical HTTP persistence path still drops a grounded `promised_date`.
+`backend/main.py`'s `_evidence_row` passes the transaction date through but
+omits the promise date, so the HTTP case has no `promised_at` and the draft
+conservatively omits it. The earlier component smoke displayed 2026-11-23 from
+the fixture. Member 3 owns the narrow persistence handoff if the date is needed
+in the HTTP preview. Member 1's extraction and rendering already support it.
+Also, the HTTP `integrations.explanation` source labels the Member 1 path
+even when it returns local fallback. The live smoke checks the actual provider
+plan directly.
+
+### Verification and gates
+
+| Suite | Discovered | Passed | Failed | Skipped |
+| --- | ---: | ---: | ---: | ---: |
+| Member 1 regression discovery with pinned teammate paths | 168 | 154 | 0 | 14 |
+| Member 1 dedicated HTTP suite in Member 3's checkout | 7 | 6 | 0 | 1 |
+| Member 3 combined manual workflow | 3 | 3 | 0 | 0 |
+
+The 154 Member 1 regression passes include 14 Phase 4 component tests. The
+default discovery skips six deliberately isolated HTTP tests. The dedicated
+suite ran those six and skipped the new live HTTP smoke. Across the three runs,
+163 distinct tests passed, and dependency checking reported no broken
+requirements.
+
+- **Gate 1 — PENDING.** An unauthenticated request and cross-owner case access
+  were denied in the local HTTP retest. PostgreSQL wrote the case and evidence
+  locally. The Gmail subprocess was fixture-only and used the server-supplied
+  actor and a restricted environment. Shared authentication and case isolation,
+  AWS RDS persistence across restarts, actual mailbox binding and read-only
+  OAuth grant, and deployed secret handling still require verification.
+- **Gate 2 — PASS in fixture mode.** The complete authenticated fixture
+  lifecycle passed with the Gemini boundary mocked. Evidence came through the
+  real adapter, persisted provenance drove deterministic ProofGap, the same-
+  amount bank credit did not resolve the case, and editable drafts stayed
+  unsent. Shared deployment verification and the live Gemini HTTP smoke are
+  pending. The previous 5.133-second live Gemini component result remains valid
+  for the component workflow.
+
+### Run the live Gemini HTTP smoke
+
+Use the PowerShell terminal that already has `GEMINI_API_KEY` and
+`GEMINI_MODEL`. These commands reuse the isolated cluster and migrated
+`lifeanchor_phase4_retest_test` database from this retest. Run them with the
+isolated cluster stopped. The test checks one authenticated case creation. It
+requires three successful Gemini operations (intent, return evidence and
+narration plan) and verifies the plan matches persisted ProofGap. It uses
+fixture Gmail and has no live Gmail or cloud storage access.
+
+```powershell
+$phase4Root = 'C:\Users\admin\Documents\LifeAnchor'
+$phase4Api = 'C:\Users\admin\.codex\worktrees\lifeanchor-phase4-member3\LifeAnchor'
+$phase4Python = Join-Path $phase4Root '.venv\phase4\Scripts\python.exe'
+$phase4Pg = Join-Path $phase4Root '.venv\pgsql\bin\pg_ctl.exe'
+$phase4Data = Join-Path $phase4Root '.venv\phase4-pgdata'
+$phase4Log = Join-Path $phase4Root '.venv\phase4-postgres.log'
+& $phase4Pg -D $phase4Data -l $phase4Log -o '-h 127.0.0.1 -p 55479' -w start
+if ($LASTEXITCODE -ne 0) { throw 'Could not start isolated PostgreSQL.' }
+Push-Location $phase4Api
+try {
+    $env:APP_ENV = 'test'
+    $env:TEST_DATABASE_URL = 'postgresql://postgres@127.0.0.1:55479/lifeanchor_phase4_retest_test'
+    $env:LIFEANCHOR_PHASE4_M3_ROOT = $phase4Api
+    $env:LIFEANCHOR_PHASE4_M3_API = '1'
+    $env:LIFEANCHOR_RUN_LIVE_HTTP_INTEGRATION = '1'
+    & $phase4Python -m unittest discover -s (Join-Path $phase4Root 'tests') -p test_member1_backend_compat.py -k test_live_fixture_http_creation -v
+    if ($LASTEXITCODE -ne 0) { throw 'Live Gemini HTTP smoke failed.' }
+} finally {
+    Remove-Item Env:LIFEANCHOR_RUN_LIVE_HTTP_INTEGRATION -ErrorAction SilentlyContinue
+    Remove-Item Env:LIFEANCHOR_PHASE4_M3_API -ErrorAction SilentlyContinue
+    Pop-Location
+    & $phase4Pg -D $phase4Data -m fast -w stop
+}
+```
+
+For the offline HTTP retest, use the same setup, leave the live flag unset,
+and run `test_member1_backend_compat.py` without `-k`. In the detached
+checkout, run `python -m unittest discover -s tests -p test_combined_manual_workflow.py -v`
+with the integration interpreter and the same dedicated database. Run the HTTP
+suites serially so other transactions do not interfere with the transaction
+assertion.
+
+### Phase 5 handoff
+
+Member 3 already supplies `VoiceSettings`, `synthesize_narration(text, voice)`,
+and authenticated `POST /api/cases/{case_id}/explain-audio`. The route uses the
+saved ProofGap result and Member 1's deterministic narration, looks for a
+voice/model/format/text cache match, synthesizes a bounded MP3 on a miss, and
+returns the narration text on audio failure. The storage interface is
+`CaseStorage.open(owner_id, case_id)` with an owner UUID and saved case
+reference, `cached_audio(narration_hash)` (signed download or `None`), and
+`upload_audio_and_sign(narration_hash, audio)` (MP3 bytes to signed download).
+Storage uses private owner/case keys, checksum validation, conditional writes,
+server-side encryption and a signed URL of at most 900 seconds.
+
+Member 3 reports a successful live ElevenLabs call for a synthetic refund and a
+repeat served by a local S3 test cache. Live AWS access and S3-enforced expiry
+remain pending. Once Phase 5 is authorized, Member 1 should coordinate the
+approved voice and restricted server key, verify narration clarity and latency,
+and jointly test cache miss/hit, text fallback and simulation disclosures
+through the existing API. Member 3 owns the AWS/IAM setup, signed URL expiry and
+cross-owner storage isolation checks. Member 4 can use the existing audio
+response and text fallback for the demo. See
+[Member 3's storage and audio notes](https://github.com/VaibhavJX/LifeAnchor/blob/91d8f2a2002fb3d63f14d6cb581f62434d8bd73f/docs/member-3-phase-8-storage-audio.md).

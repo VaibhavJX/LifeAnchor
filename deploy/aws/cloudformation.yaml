@@ -57,6 +57,13 @@ Parameters:
     Type: String
     Default: ""
     Description: Optional Secrets Manager ARN containing GEMINI_API_KEY JSON key.
+  EnableCloudFront:
+    Type: String
+    Default: "false"
+    AllowedValues:
+      - "true"
+      - "false"
+    Description: Set true (requires cloudfront:* IAM permissions) to front the ALB with an HTTPS CloudFront distribution.
 
 Conditions:
   HasGmailSecret: !Not [!Equals [!Ref GmailSecretArn, ""]]
@@ -64,6 +71,7 @@ Conditions:
   HasN8nSecret: !Not [!Equals [!Ref N8nSecretArn, ""]]
   HasGeminiSecret: !Not [!Equals [!Ref GeminiSecretArn, ""]]
   HasCustomRedirectUri: !Not [!Equals [!Ref GmailRedirectUri, ""]]
+  UseCloudFront: !Equals [!Ref EnableCloudFront, "true"]
 
 Resources:
   ECRRepository:
@@ -295,6 +303,41 @@ Resources:
         - Type: forward
           TargetGroupArn: !Ref TargetGroup
 
+  CloudFrontDistribution:
+    Type: AWS::CloudFront::Distribution
+    Condition: UseCloudFront
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        Comment: !Sub "${AWS::StackName} HTTPS frontend for ALB"
+        PriceClass: PriceClass_All
+        Origins:
+          - Id: LifeAnchorALB
+            DomainName: !GetAtt LoadBalancer.DNSName
+            CustomOriginConfig:
+              HTTPPort: 80
+              OriginProtocolPolicy: http-only
+        DefaultCacheBehavior:
+          TargetOriginId: LifeAnchorALB
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods:
+            - GET
+            - HEAD
+            - OPTIONS
+            - PUT
+            - PATCH
+            - POST
+            - DELETE
+          CachedMethods:
+            - GET
+            - HEAD
+          # AWS Managed CachingDisabled + AllViewer so API calls and OAuth callbacks pass through intact
+          CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+          OriginRequestPolicyId: 216adef6-5c7f-47e4-b989-5492eafa07d3
+          Compress: true
+        ViewerCertificate:
+          CloudFrontDefaultCertificate: true
+
   TaskDefinition:
     Type: AWS::ECS::TaskDefinition
     Properties:
@@ -326,7 +369,10 @@ Resources:
               Value: !If
                 - HasCustomRedirectUri
                 - !Ref GmailRedirectUri
-                - !Sub "http://${LoadBalancer.DNSName}/api/auth/gmail/callback"
+                - !If
+                  - UseCloudFront
+                  - !Sub "https://${CloudFrontDistribution.DomainName}/api/auth/gmail/callback"
+                  - !Sub "http://${LoadBalancer.DNSName}/api/auth/gmail/callback"
             - Name: N8N_WEBHOOK_URL
               Value: !Ref N8nWebhookUrl
           Secrets:
@@ -398,8 +444,16 @@ Resources:
 
 Outputs:
   ServiceURL:
-    Description: Public ALB endpoint for LifeAnchor
+    Description: Public ALB HTTP endpoint for LifeAnchor
     Value: !Sub "http://${LoadBalancer.DNSName}"
+  HttpsURL:
+    Condition: UseCloudFront
+    Description: Public CloudFront HTTPS endpoint for LifeAnchor
+    Value: !Sub "https://${CloudFrontDistribution.DomainName}"
+  OAuthCallbackURL:
+    Condition: UseCloudFront
+    Description: Google OAuth Authorized Redirect URI (HTTPS)
+    Value: !Sub "https://${CloudFrontDistribution.DomainName}/api/auth/gmail/callback"
   ECRRepositoryUri:
     Description: ECR repository URI for pushing the container image
     Value: !GetAtt ECRRepository.RepositoryUri

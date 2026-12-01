@@ -73,4 +73,4 @@ def reset():
     return mcp("lifeledger","reset_demo")
 @app.get("/")
 def index():
-    return FileResponse(ROOT/"netlify"/"index.html")
+    return FileResponse(ROOT/"frontend"/"index.html")

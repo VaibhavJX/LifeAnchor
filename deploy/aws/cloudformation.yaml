@@ -28,11 +28,15 @@ Parameters:
     Description: RDS PostgreSQL instance class.
   GmailMode:
     Type: String
-    Default: fixture
+    Default: unconfigured
     AllowedValues:
-      - fixture
+      - unconfigured
       - live
-    Description: Gmail MCP mode ("fixture" for demo data, "live" for OAuth read-only).
+    Description: Gmail MCP mode ("unconfigured" until OAuth is connected, or "live" for OAuth read/compose).
+  GmailRedirectUri:
+    Type: String
+    Default: ""
+    Description: Optional custom OAuth redirect URI (defaults to http://<ALB-DNS>/api/auth/gmail/callback).
   GmailSecretArn:
     Type: String
     Default: ""
@@ -54,6 +58,7 @@ Conditions:
   HasGmailSecret: !Not [!Equals [!Ref GmailSecretArn, ""]]
   HasElevenLabsSecret: !Not [!Equals [!Ref ElevenLabsSecretArn, ""]]
   HasN8nSecret: !Not [!Equals [!Ref N8nSecretArn, ""]]
+  HasCustomRedirectUri: !Not [!Equals [!Ref GmailRedirectUri, ""]]
 
 Resources:
   ECRRepository:
@@ -302,6 +307,11 @@ Resources:
               Value: lifeanchor
             - Name: GMAIL_MODE
               Value: !Ref GmailMode
+            - Name: GMAIL_REDIRECT_URI
+              Value: !If
+                - HasCustomRedirectUri
+                - !Ref GmailRedirectUri
+                - !Sub "http://${LoadBalancer.DNSName}/api/auth/gmail/callback"
             - Name: N8N_WEBHOOK_URL
               Value: !Ref N8nWebhookUrl
           Secrets:

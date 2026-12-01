@@ -1,0 +1,94 @@
+name: Deploy LifeAnchor to AWS ECS
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  test-and-deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies and run tests
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          python -m unittest discover -s tests -v
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Deploy base infrastructure (ECR, RDS, ALB, ECS)
+        run: |
+          aws cloudformation deploy \
+            --template-file deploy/aws/cloudformation.yaml \
+            --stack-name "${{ vars.STACK_NAME || 'lifeanchor' }}" \
+            --capabilities CAPABILITY_IAM \
+            --no-fail-on-empty-changeset \
+            --parameter-overrides \
+              VpcId="${{ vars.VPC_ID }}" \
+              SubnetIds="${{ vars.SUBNET_IDS }}" \
+              DesiredCount=0 \
+              GmailMode="${{ vars.GMAIL_MODE || 'unconfigured' }}" \
+              GmailSecretArn="${{ secrets.GMAIL_SECRET_ARN }}" \
+              ElevenLabsSecretArn="${{ secrets.ELEVENLABS_SECRET_ARN }}" \
+              N8nWebhookUrl="${{ secrets.N8N_WEBHOOK_URL }}" \
+              N8nSecretArn="${{ secrets.N8N_SECRET_ARN }}"
+
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build and push container image to ECR
+        env:
+          STACK_NAME: ${{ vars.STACK_NAME || 'lifeanchor' }}
+        run: |
+          ECR_URI=$(aws cloudformation describe-stacks \
+            --stack-name "$STACK_NAME" \
+            --query "Stacks[0].Outputs[?OutputKey=='ECRRepositoryUri'].OutputValue" \
+            --output text)
+          docker build -t lifeanchor:latest .
+          docker tag lifeanchor:latest "$ECR_URI:latest"
+          docker push "$ECR_URI:latest"
+
+      - name: Scale ECS service and wait for stability
+        env:
+          STACK_NAME: ${{ vars.STACK_NAME || 'lifeanchor' }}
+        run: |
+          aws cloudformation deploy \
+            --template-file deploy/aws/cloudformation.yaml \
+            --stack-name "$STACK_NAME" \
+            --capabilities CAPABILITY_IAM \
+            --no-fail-on-empty-changeset \
+            --parameter-overrides \
+              VpcId="${{ vars.VPC_ID }}" \
+              SubnetIds="${{ vars.SUBNET_IDS }}" \
+              DesiredCount=1 \
+              GmailMode="${{ vars.GMAIL_MODE || 'unconfigured' }}" \
+              GmailSecretArn="${{ secrets.GMAIL_SECRET_ARN }}" \
+              ElevenLabsSecretArn="${{ secrets.ELEVENLABS_SECRET_ARN }}" \
+              N8nWebhookUrl="${{ secrets.N8N_WEBHOOK_URL }}" \
+              N8nSecretArn="${{ secrets.N8N_SECRET_ARN }}"
+
+          CLUSTER=$(aws cloudformation describe-stacks --stack-name "$STACK_NAME" \
+            --query "Stacks[0].Outputs[?OutputKey=='ClusterName'].OutputValue" --output text)
+          SERVICE=$(aws cloudformation describe-stacks --stack-name "$STACK_NAME" \
+            --query "Stacks[0].Outputs[?OutputKey=='ServiceName'].OutputValue" --output text)
+          aws ecs update-service --cluster "$CLUSTER" --service "$SERVICE" --force-new-deployment
+          aws ecs wait services-stable --cluster "$CLUSTER" --services "$SERVICE"
+          URL=$(aws cloudformation describe-stacks --stack-name "$STACK_NAME" \
+            --query "Stacks[0].Outputs[?OutputKey=='ServiceURL'].OutputValue" --output text)
+          echo "Deployed LifeAnchor URL: $URL"

@@ -175,6 +175,7 @@ class FollowupJob(Base):
         CheckConstraint("attempts >= 0", name="ck_followup_attempts_nonnegative"),
         CheckConstraint("status IN ('queued','leased','succeeded','retry','failed','cancelled')", name="ck_followup_status"),
         Index("ix_followup_due", "next_check_at", postgresql_where=text("status IN ('queued','retry')")),
+        Index("ix_followup_expired_lease", "lease_expires_at", postgresql_where=text("status = 'leased'")),
         Index("ix_followup_case_created", "case_id", "created_at"),
     )
 
@@ -194,6 +195,38 @@ class FollowupJob(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=utc_now)
 
     case: Mapped[Case] = relationship(back_populates="followup_jobs")
+
+
+class FollowupRun(Base):
+    __tablename__ = "followup_runs"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    request_key: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class FollowupAttempt(Base):
+    __tablename__ = "followup_attempts"
+    __table_args__ = (
+        UniqueConstraint("job_id", "attempt_no", name="uq_followup_job_attempt"),
+        UniqueConstraint("run_id", "job_id", name="uq_followup_run_job"),
+        CheckConstraint("attempt_no > 0", name="ck_followup_attempt_positive"),
+        CheckConstraint(
+            "status IN ('leased','succeeded','retry','failed','cancelled','expired')",
+            name="ck_followup_attempt_status",
+        ),
+    )
+
+    # This identifier also fences a worker whose lease has expired or been cancelled.
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    job_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("followup_jobs.id", ondelete="CASCADE"), nullable=False)
+    run_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("followup_runs.id", ondelete="CASCADE"), nullable=False)
+    attempt_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    error_code: Mapped[str | None] = mapped_column(String(100))
+    retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class DraftApproval(Base):

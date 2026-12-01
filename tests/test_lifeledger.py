@@ -253,12 +253,12 @@ class GateOneRestartTest(unittest.TestCase):
                 "case_id": case_id, "action_id": approval.json()["action_id"], "decision": "approve",
             })
             self.assertEqual(result.json()["status"], "approved_not_sent")
-            confirmation = first.post("/api/demo/verify", headers=headers, json={"case_id": case_id})
-            self.assertTrue(confirmation.json()["verified"])
             path = f"/api/cases/{case_id}/followups"
             queued = first.post(path, headers={**headers, "Idempotency-Key": "restart-test"})
             self.assertEqual(queued.status_code, 202)
             job_id = queued.json()["job_id"]
+            confirmation = first.post("/api/demo/verify", headers=headers, json={"case_id": case_id})
+            self.assertTrue(confirmation.json()["verified"])
 
         with running_application(port, env) as (second, second_pid):
             self.assertNotEqual(first_pid, second_pid)
@@ -270,7 +270,8 @@ class GateOneRestartTest(unittest.TestCase):
             self.assertEqual({item["source_ref"] for item in case["evidence"]},
                              {"mail-return-1042", "mail-1042-issued"})
             self.assertTrue(any(event.get("decision") == "USER_CONFIRMED_RESOLVED" for event in case["timeline"]))
-            self.assertEqual(second.get(path, headers=headers).json()["jobs"][0]["job_id"], job_id)
+            job = second.get(path, headers=headers).json()["jobs"][0]
+            self.assertEqual((job["job_id"], job["status"]), (job_id, "cancelled"))
             state = second.get("/api/state", headers=headers)
             self.assertEqual(state.json()["actions"][0]["status"], "approved_not_sent")
             self.assertTrue(any(log["tool"] == "check_refund_update" for log in state.json()["trace"]))

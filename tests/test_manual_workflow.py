@@ -96,7 +96,10 @@ class ManualWorkflowTests(unittest.TestCase):
 
         result = self.client.get(endpoint, headers=self.auth).json()
         self.assertEqual(result["verification_status"], "USER_CONFIRMED_RESOLVED")
-        self.assertEqual(result["due_job"]["job_id"], job.json()["job_id"])
+        self.assertIsNone(result["due_job"])
+        jobs = self.client.get(endpoint + "/followups", headers=self.auth).json()["jobs"]
+        self.assertEqual(jobs[0]["job_id"], job.json()["job_id"])
+        self.assertEqual(jobs[0]["status"], "cancelled")
         self.assertTrue(any(event.get("actor_id") == self.account["user"]["id"] and event.get("confirmed_at")
                             for event in result["timeline"]))
         self.assertEqual(len(result["evidence"]), 3)

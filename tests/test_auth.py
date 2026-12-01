@@ -5,7 +5,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from secrets import token_urlsafe
 from unittest.mock import patch
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from auth_test_support import bearer, delete_account, new_account
 
@@ -167,12 +167,13 @@ class AuthenticationTests(unittest.TestCase):
 
     def test_service_credentials_and_user_jwts_are_separate(self):
         url = "/api/internal/followups/run"
-        payload = {"request_id": "test-run"}
+        payload = {"request_id": f"test-run-{uuid4().hex}"}
         service_token = os.environ["INTERNAL_SERVICE_TOKEN"]
         for headers in ({}, self.auth, {"X-Service-Token": self.account["access_token"]}):
             self.assert_error(self.client.post(url, headers=headers, json=payload), 401, "invalid_service_token")
         response = self.client.post(url, headers={"X-Service-Token": service_token}, json=payload)
-        self.assert_error(response, 501, "scheduler_unavailable")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["jobs"], [])
         response = self.client.get("/api/cases", headers={"Authorization": "Bearer " + service_token})
         self.assert_error(response, 401, "invalid_credentials")
         with patch.dict(os.environ, {"INTERNAL_SERVICE_TOKEN": self.account["access_token"]}):

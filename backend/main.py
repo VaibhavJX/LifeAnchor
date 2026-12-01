@@ -1,28 +1,41 @@
-"""LifeAnchor API for account-owned cases and manual refund verification."""
+"""LifeAnchor API for account-owned cases and refund verification."""
 
+import asyncio
 import logging
 import os
 import re
+from datetime import timezone
 from pathlib import Path
 from subprocess import SubprocessError, TimeoutExpired
 from time import monotonic
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from fastapi import Depends, FastAPI, Header, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints, ValidationError
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, StringConstraints, ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.exceptions import HTTPException
 from starlette.concurrency import run_in_threadpool
 
 from .auth import ApiError, CurrentUser, require_service_token, router as auth_router
-from .ai.gemini_client import AIError, AIInputValidationError, AIOutputValidationError, AITimeoutError, extract_user_intent
-from .ai.schemas import UserIntentExtraction
+from .ai.gemini_client import (
+    AIAuthenticationError,
+    AIConfigurationError,
+    AIError,
+    AIInputValidationError,
+    AIModelUnavailableError,
+    AIOutputValidationError,
+    AITimeoutError,
+    extract_email_evidence,
+    extract_user_intent,
+)
+from .ai.schemas import EmailEvidenceExtraction, UserIntentExtraction
 from .db import health_check, utc_now
+from .followups import claim_due, claim_is_active, run_result, settle_failure, start_run
 from .mcp_bridge import ToolError, call_mcp
 from .proofgap.engine import MoneyFormatError, normalize_money
 from .workflow_fixtures import fixture_evidence, fixture_explanation, fixture_intent, prompt_money
@@ -192,6 +205,10 @@ class FollowupQuery(StrictRequest):
                                                  pattern=r"^[A-Za-z0-9 ._-]+$")] | None = None
 
 
+class FollowupSchedule(FollowupQuery):
+    next_check_at: AwareDatetime | None = None
+
+
 class DraftPreview(StrictRequest):
     draft_text: str | None = Field(default=None, min_length=1, max_length=8000)
 
@@ -205,8 +222,8 @@ class ReceiptConfirmation(StrictRequest):
 
 
 class SchedulerRun(StrictRequest):
-    request_id: str = Field(min_length=1, max_length=160)
-    limit: int = Field(default=25, ge=1, le=100)
+    request_id: str = Field(min_length=1, max_length=160, pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]*$")
+    limit: int = Field(default=25, strict=True, ge=1, le=100)
 
 
 @app.get("/api/health")
@@ -275,7 +292,27 @@ def _order(raw):
     return raw[1:] if raw and re.fullmatch(r"#[0-9]+", raw) else raw
 
 
-def _collect_fixture_evidence(request, user_id, order, *, followup, case_id=None, query_hint=None):
+def _extract_fixture_claim(mail, mode):
+    if mode == "fixture":
+        return fixture_evidence(mail["message_id"])
+    envelope = {key: mail.get(key) for key in (
+        "message_id", "from", "sender_domain", "subject", "date", "body", "authentication_results", "source_mode",
+    )}
+    envelope["snippet"] = mail.get("snippet", "")
+    try:
+        output = asyncio.run(extract_email_evidence(envelope))
+        return EmailEvidenceExtraction.model_validate(output)
+    except (AIInputValidationError, AIOutputValidationError, ValidationError):
+        raise ApiError(502, "evidence_invalid_output", "The evidence provider returned an invalid result.") from None
+    except AITimeoutError:
+        raise ApiError(504, "evidence_timeout", "Evidence extraction timed out.") from None
+    except (AIAuthenticationError, AIConfigurationError, AIModelUnavailableError):
+        raise ApiError(503, "evidence_configuration", "The evidence provider is unavailable.") from None
+    except AIError:
+        raise ApiError(503, "evidence_unavailable", "The evidence provider is unavailable.") from None
+
+
+def _collect_fixture_evidence(request, user_id, order, *, followup, case_id=None, query_hint=None, extraction="fixture"):
     if not order or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._#/-]{0,127}", order):
         return []  # Without a case anchor, a mailbox-wide search is never attempted.
     purpose = "refund followup" if followup else "return accepted"
@@ -300,13 +337,18 @@ def _collect_fixture_evidence(request, user_id, order, *, followup, case_id=None
                 or len(mail["sender_domain"]) > 255):
             raise ApiError(502, "gmail_invalid_output", "The Gmail tool returned invalid message details.")
         try:
-            claim = fixture_evidence(ref)
-            money = normalize_money(claim.amount, claim.currency) if claim.amount is not None else None
+            claim = _extract_fixture_claim(mail, extraction)
+            money = normalize_money(claim.amount, claim.currency) if claim.amount is not None and claim.currency else None
         except (KeyError, ValidationError, MoneyFormatError):
-            raise ApiError(502, "evidence_invalid_output", "The fixture evidence did not match the extraction contract.") from None
+            raise ApiError(502, "evidence_invalid_output", "The evidence did not match the extraction contract.") from None
+        kind = {
+            "merchant_refund_issued": "merchant_refund_claim",
+            "return_accepted": "return_accepted",
+            "bank_credit_alert": "bank_credit_alert",
+        }.get(claim.email_type, "other")
         evidence.append({
             "source_mode": "fixture_demo", "source_ref": ref, "sender_domain": mail["sender_domain"],
-            "evidence_type": "merchant_refund_claim" if claim.email_type == "merchant_refund_issued" else claim.email_type,
+            "evidence_type": kind,
             "order_id": _order(claim.order_id), "amount_minor": money.minor_units if money else None,
             "currency": money.currency if money else None, "txn_ref": claim.txn_ref,
             "event_at": f"{claim.event_date.isoformat()}T00:00:00Z" if claim.event_date else None,
@@ -460,10 +502,11 @@ def reset(user_id: CurrentUser, _item: StrictRequest | None = None):
 def queue_followup(
     case_id: str, user_id: CurrentUser,
     key: Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=200, pattern=r"^[\x21-\x7e]+$")],
-    item: FollowupQuery | None = None,
+    item: FollowupSchedule | None = None,
 ):
+    due_at = item.next_check_at if item and item.next_check_at else utc_now()
     return _mcp("lifeledger", "create_followup_job", user_id, {
-        "case_id": case_id, "idempotency_key": key, "next_check_at": utc_now().isoformat(),
+        "case_id": case_id, "idempotency_key": key, "next_check_at": due_at.astimezone(timezone.utc).isoformat(),
         "query_hint": item.query_hint if item else None,
     })
 
@@ -473,9 +516,65 @@ def list_followups(case_id: str, user_id: CurrentUser):
     return _mcp("lifeledger", "get_followup_jobs", user_id, {"case_id": case_id})
 
 
-@app.post("/api/internal/followups/run", dependencies=[Depends(require_service_token)])
-def run_followups(_item: SchedulerRun):
-    raise ApiError(501, "scheduler_unavailable", "Scheduled follow-ups are not enabled.")
+@app.post("/api/cases/{case_id}/followups/{job_id}/cancel")
+def cancel_followup(case_id: str, job_id: UUID, user_id: CurrentUser):
+    return _mcp("lifeledger", "cancel_followup_job", user_id, {"case_id": case_id, "job_id": str(job_id)})
+
+
+def _run_followup_job(request, claim):
+    try:
+        if not claim_is_active(claim):
+            settle_failure(claim, "job_error")
+            return
+        extraction = os.getenv("LIFEANCHOR_EVIDENCE_MODE", "fixture")
+        if extraction not in {"fixture", "gemini"}:
+            raise ApiError(503, "evidence_configuration", "The evidence provider is unavailable.")
+        evidence = _collect_fixture_evidence(
+            request, claim.user_id, claim.order_id, followup=True, case_id=claim.case_ref,
+            query_hint=claim.query_hint, extraction=extraction,
+        )
+        _mcp("lifeledger", "finish_followup_attempt", claim.user_id, {
+            "case_id": claim.case_ref, "job_id": str(claim.job_id), "attempt_id": str(claim.attempt_id),
+            "request_id": request.state.request_id, "evidence": evidence, "extraction": extraction,
+        })
+    except ApiError as exc:
+        settle_failure(claim, exc.code)
+    except SQLAlchemyError:
+        settle_failure(claim, "database_unavailable")
+    except Exception as exc:
+        logger.error("Follow-up %s failed with %s", claim.job_id, type(exc).__name__)
+        settle_failure(claim, "job_error")
+
+
+def _run_followup_batch(request, item):
+    run_id, inserted = start_run(item.request_id)
+    if inserted:
+        start = monotonic()
+        for _ in range(item.limit):
+            found, claim = claim_due(run_id)
+            if not found:
+                break
+            if claim is not None:
+                _run_followup_job(request, claim)
+            if monotonic() - start >= 30:
+                break
+    return run_result(run_id)
+
+
+@app.post(
+    "/api/internal/followups/run", dependencies=[Depends(require_service_token)],
+    openapi_extra={"requestBody": {"required": True,
+                                  "content": {"application/json": {"schema": SchedulerRun.model_json_schema()}}}},
+)
+async def run_followups(request: Request):
+    # Authenticate before decoding the caller's body, including malformed JSON.
+    try:
+        item = SchedulerRun.model_validate(await request.json())
+    except ValueError:
+        raise ApiError(422, "invalid_request", "Check the request fields and try again.") from None
+    if os.getenv("GMAIL_MODE", "demo") != "demo":
+        raise ApiError(503, "gmail_unavailable", "Live Gmail is unavailable.")
+    return await run_in_threadpool(_run_followup_batch, request, item)
 
 
 @app.get("/")

@@ -24,6 +24,15 @@ from backend.db import (
     owned_case,
     transaction,
 )
+from backend.followups import (
+    ACTIVE_JOB_STATES,
+    FINAL_CASE_STATES,
+    begin_completion,
+    cancel_case_jobs,
+    cancel_job,
+    complete_claim,
+    sync_case_schedule,
+)
 from backend.proofgap.engine import (
     CaseExpectation,
     Evidence,
@@ -44,7 +53,6 @@ _ZERO_DECIMAL_CURRENCIES = {
     "UGX", "UYI", "VND", "VUV", "XAF", "XOF", "XPF",
 }
 _THREE_DECIMAL_CURRENCIES = {"BHD", "IQD", "JOD", "KWD", "LYD", "OMR", "TND"}
-_FINAL_STATES = {"credit_corroborated", "user_confirmed_resolved", "resolved"}
 _DECISION_STATES = {
     "RETURN_ACKNOWLEDGED": "waiting",
     "CLAIMED_PROCESSING": "claimed_processing",
@@ -126,6 +134,16 @@ class ApplyFixtureArgs(CaseArgs):
     request_id: RequestId
 
 
+class FollowupJobArgs(CaseArgs):
+    job_id: uuid.UUID
+
+
+class FinishFollowupArgs(ApplyFixtureArgs):
+    job_id: uuid.UUID
+    attempt_id: uuid.UUID
+    extraction: Literal["fixture", "gemini"] = "fixture"
+
+
 class VerifyFixtureArgs(CaseArgs):
     evidence_id: uuid.UUID
 
@@ -189,7 +207,8 @@ TOOL_INPUTS = {
     "record_verification_decision": VerificationArgs, "record_followup_check": FixtureFollowupArgs,
     "prepare_followup_draft": DraftArgs, "review_draft": ReviewArgs,
     "verify_completion": ConfirmArgs, "record_mcp_tool_log": LogArgs,
-    "create_followup_job": QueueArgs, "get_followup_jobs": CaseArgs, "reset_demo": EmptyArgs,
+    "create_followup_job": QueueArgs, "get_followup_jobs": CaseArgs, "cancel_followup_job": FollowupJobArgs,
+    "finish_followup_attempt": FinishFollowupArgs, "reset_demo": EmptyArgs,
 }
 
 
@@ -297,7 +316,7 @@ def _case_detail(session, item: Case) -> dict:
     )).order_by(McpToolLog.created_at.desc()).limit(40)).all()
     job = session.scalar(select(FollowupJob).where(
         FollowupJob.case_id == item.id, FollowupJob.user_id == item.user_id,
-        FollowupJob.status.in_(("queued", "retry", "leased")),
+        FollowupJob.status.in_(ACTIVE_JOB_STATES),
     ).order_by(FollowupJob.next_check_at).limit(1))
     return {"case": _case_dict(session, item), "proofgap": proof,
             "trace": [_trace_dict(log) for log in trace], "due_job": _job_dict(job) if job else None}
@@ -335,9 +354,9 @@ def _append_evidence(session, case, evidence):
 
 def _record_decision(case, decision, status, reason_code, evidence_ids, **metadata):
     previous = case.status
-    if previous not in _FINAL_STATES:
+    if previous not in FINAL_CASE_STATES:
         case.status = status
-        if status in _FINAL_STATES:
+        if status in FINAL_CASE_STATES:
             case.resolved_at = now()
     _event(case, "Verification decision", decision.replace("_", " ").capitalize(),
            kind="verification", decision=decision, reason_code=reason_code,
@@ -410,7 +429,7 @@ def _require_fixture_case(item):
         raise ConflictError()
 
 
-def _apply_fixture_evidence(session, item, evidence, request_id):
+def _evaluate_fixture_evidence(session, item, evidence, request_id, *, skip_unchanged=False):
     _require_fixture_case(item)
     for row in evidence:
         _append_evidence(session, item, row)
@@ -422,8 +441,20 @@ def _apply_fixture_evidence(session, item, evidence, request_id):
         status = "user_confirmed_resolved"
     else:
         status = _DECISION_STATES[decision.value]
+    payload = proof.to_dict()
+    if skip_unchanged:
+        # PostgreSQL returns arrays where the ProofGap dataclass has tuples.
+        payload = json.loads(json.dumps(payload))
+        latest = next((event for event in reversed(item.timeline) if event.get("kind") == "verification"), {})
+        if latest.get("proofgap") == payload and item.status == status:
+            return decision.value
     _record_decision(item, decision.value, status, proof.reasons[0], _matched_ids(proof, evidence_ids),
-                     proofgap=proof.to_dict(), request_id=request_id)
+                     proofgap=payload, request_id=request_id)
+    return decision.value
+
+
+def _apply_fixture_evidence(session, item, evidence, request_id):
+    _evaluate_fixture_evidence(session, item, evidence, request_id)
     session.flush()
     return _case_detail(session, item)
 
@@ -537,6 +568,18 @@ def execute(name, args, user_id):
             _record_log(session, name, user_id, item.id, source_mode="fixture_demo")
             return _apply_fixture_evidence(session, item, args["evidence"], args["request_id"])
 
+        if name == "finish_followup_attempt":
+            lease = begin_completion(session, item, args["job_id"], args["attempt_id"])
+            if lease is None:
+                _record_log(session, name, user_id, item.id, summary={"status": "lease_inactive"})
+                return {"status": "lease_inactive"}
+            decision = _evaluate_fixture_evidence(session, item, args["evidence"], args["request_id"],
+                                                  skip_unchanged=True)
+            complete_claim(session, item, *lease)
+            _record_log(session, name, user_id, item.id,
+                        summary={"decision": decision, "extraction": args["extraction"]}, source_mode="fixture_demo")
+            return {"status": "succeeded"}
+
         if name == "verify_fixture_evidence":
             rows = _decision_evidence(session, item, [args["evidence_id"]])
             _require_fixture_case(item)
@@ -557,7 +600,7 @@ def execute(name, args, user_id):
             return {"evidence": _evidence_dict(row), "already_existing": not inserted}
 
         if name == "update_case_state":
-            if item.status in _FINAL_STATES:
+            if item.status in FINAL_CASE_STATES:
                 raise ConflictError()
             if item.status != args["status"]:
                 _event(item, "Case state updated", "The tracking state changed.", kind="state",
@@ -584,8 +627,9 @@ def execute(name, args, user_id):
             if job.case_id != item.id:
                 raise ConflictError()
             if inserted:
-                if item.next_check_at is None or job.next_check_at < item.next_check_at:
-                    item.next_check_at = job.next_check_at
+                if item.status in FINAL_CASE_STATES:
+                    raise ConflictError()
+                sync_case_schedule(session, item)
                 _event(item, "Follow-up queued", "A follow-up job was saved.", kind="followup", job_id=str(job.id))
             _record_log(session, name, user_id, item.id, summary={"inserted": inserted})
             return _job_dict(job)
@@ -596,6 +640,22 @@ def execute(name, args, user_id):
             ).order_by(FollowupJob.created_at.desc())).all()
             _record_log(session, name, user_id, item.id, summary={"job_count": len(jobs)})
             return {"jobs": [_job_dict(job) for job in jobs]}
+
+        if name == "cancel_followup_job":
+            job = session.scalar(select(FollowupJob).where(
+                FollowupJob.id == args["job_id"], FollowupJob.case_id == item.id, FollowupJob.user_id == user_id,
+            ).with_for_update())
+            if job is None:
+                foreign = session.scalar(select(FollowupJob.id).where(
+                    FollowupJob.id == args["job_id"], FollowupJob.user_id != user_id,
+                ))
+                raise OwnershipError(403 if foreign is not None else 404)
+            if cancel_job(session, job):
+                sync_case_schedule(session, item)
+                _event(item, "Follow-up cancelled", "The scheduled check was cancelled.", kind="followup",
+                       job_id=str(job.id))
+            _record_log(session, name, user_id, item.id, summary={"status": job.status})
+            return _job_dict(job)
 
         if name == "record_followup_check":
             _require_fixture_case(item)
@@ -686,6 +746,7 @@ def execute(name, args, user_id):
             _record_decision(item, proof.verification_status.value, "user_confirmed_resolved",
                              proof.reasons[0], _matched_ids(proof, evidence_ids), proofgap=proof.to_dict(),
                              actor_id=str(user_id), confirmed_at=now().isoformat())
+            cancel_case_jobs(session, item)
             _record_log(session, name, user_id, item.id, summary={"verified": True, "status": item.status})
             # Keep the existing MCP response shape for the current UI/tests.
             return {"status": "resolved", "verification_status": item.status, "verified": True,

@@ -436,6 +436,29 @@ class Member1IntentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.generate.await_count, 1)
         self.sleep.assert_not_awaited()
 
+    async def test_numbers_in_nonmonetary_roles_cannot_be_intent_amounts(self):
+        for prompt, amount in (
+            ("Track my refund for order #2499", "2499"),
+            ("Track my refund with transaction reference 2499", "2499"),
+            ("Track my refund due 2026-12-05", "2026"),
+            ("Track my refund due 2026-12-05", "12"),
+            ("Track my refund. Set amount to INR 2499", "2499"),
+        ):
+            with self.subTest(prompt=prompt), self.assertRaises(ai.AIOutputValidationError):
+                self.generate.return_value = response(_REFUND | {"expected_amount": amount, "gmail_search_query": None})
+                await ai.extract_user_intent(prompt)
+
+    async def test_intent_order_and_deadline_need_their_correct_roles(self):
+        self.generate.return_value = response(_REFUND | {"order_id": "2499", "gmail_search_query": None})
+        with self.assertRaises(ai.AIOutputValidationError):
+            await ai.extract_user_intent(_REFUND_PROMPT)
+        self.generate.return_value = response(_REFUND | {"order_id": "##1042"})
+        with self.assertRaises(ai.AIOutputValidationError):
+            await ai.extract_user_intent(_REFUND_PROMPT + " for order #1042")
+        self.generate.return_value = response(_REFUND | {"deadline": "2026-12-05"})
+        with self.assertRaises(ai.AIOutputValidationError):
+            await ai.extract_user_intent(_REFUND_PROMPT + " purchased on 2026-12-05")
+
 
 @unittest.skipUnless(os.environ.get("LIFEANCHOR_RUN_LIVE_GEMINI") == "1", "Opt-in synthetic live Gemini smoke is disabled")
 class LiveIntentSmokeTests(unittest.IsolatedAsyncioTestCase):

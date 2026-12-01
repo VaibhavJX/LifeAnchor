@@ -6,7 +6,7 @@ import os
 import sqlite3
 import sys
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -125,6 +125,68 @@ def event(c: dict[str, Any], label: str, detail: str) -> None:
     c["timeline"].append({"time": now(), "label": label, "detail": detail})
 
 
+def _compute_sla_status(c: dict[str, Any], as_of: date) -> dict[str, Any]:
+    """Evaluate silent-breach SLA drift for a single case against its due_at date."""
+    due_raw = (c.get("due_at") or "").strip()
+    if not due_raw:
+        return {
+            "case_id": c["id"],
+            "title": c["title"],
+            "status": c["status"],
+            "due_at": None,
+            "days_overdue": 0,
+            "sla_state": "no_deadline",
+            "escalation_tier": 0,
+            "recommended_action": "Add a target deadline to enable silent-breach tracking.",
+        }
+    try:
+        due_date = date.fromisoformat(due_raw[:10])
+    except ValueError:
+        return {
+            "case_id": c["id"],
+            "title": c["title"],
+            "status": c["status"],
+            "due_at": due_raw,
+            "days_overdue": 0,
+            "sla_state": "invalid_deadline",
+            "escalation_tier": 0,
+            "recommended_action": "Use YYYY-MM-DD format for due_at.",
+        }
+
+    days_overdue = (as_of - due_date).days
+    if days_overdue <= 0:
+        sla_state, tier, action = "on_track", 0, "Within promised window; monitor normally."
+    elif days_overdue <= 3:
+        sla_state, tier, action = (
+            "soft_breach",
+            1,
+            f"Silent breach ({days_overdue}d overdue): prepare a polite status check-in.",
+        )
+    elif days_overdue <= 7:
+        sla_state, tier, action = (
+            "escalation_needed",
+            2,
+            f"SLA drift ({days_overdue}d overdue): send formal reference-cited follow-up.",
+        )
+    else:
+        sla_state, tier, action = (
+            "dispute_warning",
+            3,
+            f"Severe SLA breach ({days_overdue}d overdue): prepare final notice / bank dispute.",
+        )
+
+    return {
+        "case_id": c["id"],
+        "title": c["title"],
+        "status": c["status"],
+        "due_at": due_raw,
+        "days_overdue": max(0, days_overdue),
+        "sla_state": sla_state,
+        "escalation_tier": tier,
+        "recommended_action": action,
+    }
+
+
 def execute(name: str, a: dict[str, Any]) -> dict[str, Any]:
     con, is_pg = connect()
     order_col = "seq" if is_pg else "rowid"
@@ -168,31 +230,128 @@ def execute(name: str, a: dict[str, Any]) -> dict[str, Any]:
             _exec(con, is_pg, "DELETE FROM cases")
             con.commit()
             return {"reset": True}
+        if name == "evaluate_sla_drift":
+            as_of_raw = (a.get("as_of") or "").strip()
+            as_of = date.fromisoformat(as_of_raw[:10]) if as_of_raw else datetime.now(timezone.utc).date()
+            target_cid = a.get("case_id")
+            record_events = bool(a.get("record_events", False))
+            if target_cid:
+                rows = [case(con, is_pg, target_cid)]
+            else:
+                rows = [row(x) for x in _fetchall(con, is_pg, f"SELECT * FROM cases ORDER BY {order_col} DESC")]
+
+            evaluations = []
+            breached_count = 0
+            max_tier = 0
+            for c_item in rows:
+                if c_item.get("status") == "resolved":
+                    continue
+                sla = _compute_sla_status(c_item, as_of)
+                evaluations.append(sla)
+                if sla["escalation_tier"] > 0:
+                    breached_count += 1
+                    max_tier = max(max_tier, sla["escalation_tier"])
+                    if record_events:
+                        if c_item["status"] == "open":
+                            c_item["status"] = "waiting"
+                        event(
+                            c_item,
+                            f"SLA drift (Tier {sla['escalation_tier']})",
+                            sla["recommended_action"],
+                        )
+                        save(con, is_pg, c_item)
+            return {
+                "as_of": as_of.isoformat(),
+                "summary": {
+                    "total_checked": len(evaluations),
+                    "breached_count": breached_count,
+                    "max_tier": max_tier,
+                },
+                "cases": evaluations,
+            }
         cid = a.get("case_id", "")
         c = case(con, is_pg, cid)
         if name == "record_followup_check":
             em = a.get("email")
+            order_mismatch = bool(c.get("order_id") and em and em.get("order_id") and str(em["order_id"]) != str(c["order_id"]))
+            amount_mismatch = bool(c.get("amount") is not None and em and em.get("amount") is not None and em["amount"] != c["amount"])
+            intent = (em or {}).get("intent") or (em or {}).get("refund_status") or "general_update"
+            summary = (em or {}).get("meaning_summary") or ""
             if not em:
                 c["status"] = "waiting"
-                result = "No new confirmation found. This does not prove the refund failed."
-            elif str(em.get("order_id")) != str(c["order_id"]) or em.get("amount") != c["amount"]:
+                result = "No new email update found in Gmail."
+            elif order_mismatch or amount_mismatch:
                 c["status"] = "waiting"
-                result = "Confirmation mismatch. Keep case open."
-            else:
+                result = "Confirmation mismatch (order ID or amount differs). Keep case open."
+            elif intent == "refund_denied":
+                c["status"] = "waiting"
+                c["evidence"].append(
+                    {
+                        "source_ref": em.get("id"),
+                        "type": "refund_denied",
+                        "subject": em.get("subject", ""),
+                        "summary": summary,
+                        "observed_at": now(),
+                    }
+                )
+                result = f"Refund denied/rejected: {summary or 'Prepare an escalation draft.'}"
+            elif intent in ("refund_issued", "merchant_refund_issued", "bank_credited"):
                 c["status"] = "awaiting_user_confirmation"
-                c["evidence"].append({"source_ref": em.get("id"), "type": "merchant_refund_issued", "observed_at": now()})
-                result = "Merchant reports refund issued; ask user to confirm bank receipt."
+                c["evidence"].append(
+                    {
+                        "source_ref": em.get("id"),
+                        "type": intent,
+                        "subject": em.get("subject", ""),
+                        "summary": summary,
+                        "observed_at": now(),
+                    }
+                )
+                result = f"Matching confirmation ({intent.replace('_', ' ')}): {summary or 'Confirm only after funds reach your account.'}"
+            else:
+                c["status"] = "waiting"
+                c["evidence"].append(
+                    {
+                        "source_ref": em.get("id"),
+                        "type": intent,
+                        "subject": em.get("subject", ""),
+                        "summary": summary,
+                        "observed_at": now(),
+                    }
+                )
+                result = f"Email update ({intent.replace('_', ' ')}): {summary or 'Refund not yet issued; keep case open.'}"
             event(c, "Follow-up checked", result)
             save(con, is_pg, c)
-            return {"status": c["status"], "message": result}
+            return {"status": c["status"], "intent": intent if em else "none", "summary": summary, "message": result}
         if name == "prepare_followup_draft":
             aid = "ACT-" + uuid.uuid4().hex[:8].upper()
-            body = f"Hello, I am following up on order #{c.get('order_id') or 'unknown'} and my pending refund. Could you please confirm the status? Thank you."
+            tier = a.get("escalation_tier")
+            if tier is None:
+                tier = _compute_sla_status(c, datetime.now(timezone.utc).date())["escalation_tier"]
+            order_ref = c.get("order_id") or "unknown"
+            amount_txt = f" (amount: {c['amount']})" if c.get("amount") is not None else ""
+            due_txt = f" promised by {c['due_at']}" if c.get("due_at") else ""
+            if a.get("body"):
+                body = str(a["body"]).strip()
+            elif int(tier) >= 3:
+                body = (
+                    f"FINAL NOTICE: Order #{order_ref}{amount_txt} is overdue{due_txt} with no verified receipt. "
+                    "Please confirm resolution within 48 hours, or I will initiate a formal payment dispute."
+                )
+            elif int(tier) == 2:
+                body = (
+                    f"Formal follow-up regarding order #{order_ref}{amount_txt}: the expected SLA{due_txt} has passed "
+                    "without confirmation. Please share the refund reference number and updated timeline."
+                )
+            else:
+                body = (
+                    f"Hello, I am following up on order #{order_ref}{amount_txt} and my pending refund. "
+                    "Could you please confirm the current status? Thank you."
+                )
             _exec(con, is_pg, "INSERT INTO actions(id,case_id,body,status) VALUES (?,?,?,?)", (aid, cid, body, "pending"))
             con.commit()
-            event(c, "Draft prepared", "Email requires approval; no email has been sent")
+            event(c, f"Draft prepared (Tier {int(tier)})", "Email requires approval; no email has been sent")
             save(con, is_pg, c)
-            return {"action_id": aid, "body": body, "status": "pending", "sent": False}
+            return {"action_id": aid, "body": body, "escalation_tier": int(tier), "status": "pending", "sent": False}
         if name == "review_draft":
             act = _fetchone(con, is_pg, "SELECT * FROM actions WHERE id=? AND case_id=?", (a["action_id"], cid))
             if not act:
@@ -206,6 +365,26 @@ def execute(name: str, a: dict[str, Any]) -> dict[str, Any]:
             event(c, "Draft reviewed", "Approval recorded; no external email sent" if decision == "approve" else "Draft rejected")
             save(con, is_pg, c)
             return {"status": status, "sent": False}
+        if name == "record_draft_delivery":
+            act = _fetchone(con, is_pg, "SELECT * FROM actions WHERE id=? AND case_id=?", (a["action_id"], cid))
+            if not act:
+                raise ValueError("Action not found")
+            mode = a.get("mode", "sent")
+            if mode not in ("draft", "sent"):
+                raise ValueError("Invalid delivery mode")
+            new_status = "sent" if mode == "sent" else "gmail_draft_created"
+            _exec(con, is_pg, "UPDATE actions SET status=? WHERE id=?", (new_status, act["id"]))
+            con.commit()
+            recipient = a.get("to") or "recipient"
+            ref_id = a.get("message_id") or a.get("draft_id") or ""
+            if mode == "sent":
+                if c["status"] == "open":
+                    c["status"] = "waiting"
+                event(c, "Email sent via Gmail", f"Sent to {recipient} (id: {ref_id})")
+            else:
+                event(c, "Saved to Gmail Drafts", f"Draft for {recipient} (id: {ref_id})")
+            save(con, is_pg, c)
+            return {"status": new_status, "sent": mode == "sent", "case_status": c["status"]}
         if name == "verify_completion":
             if not c["evidence"]:
                 return {"status": c["status"], "verified": False, "reason": "No matching evidence"}
@@ -227,7 +406,9 @@ NAMES = [
     "record_followup_check",
     "prepare_followup_draft",
     "review_draft",
+    "record_draft_delivery",
     "verify_completion",
+    "evaluate_sla_drift",
     "reset_demo",
 ]
 

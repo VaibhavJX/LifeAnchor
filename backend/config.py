@@ -98,12 +98,14 @@ def get_settings() -> Settings:
     connected_email = token_data.get("email") or None
 
     raw_mode = os.environ.get("GMAIL_MODE", "").strip().lower()
-    if raw_mode in ("fixture", "live"):
-        mode = raw_mode
-    elif refresh_token and (os.environ.get("GMAIL_CLIENT_ID") and os.environ.get("GMAIL_CLIENT_SECRET")):
+    live_ready = bool(
+        os.environ.get("GMAIL_ACCESS_TOKEN")
+        or (refresh_token and os.environ.get("GMAIL_CLIENT_ID") and os.environ.get("GMAIL_CLIENT_SECRET"))
+    )
+    if raw_mode == "live" or (not raw_mode and live_ready):
         mode = "live"
     else:
-        mode = "fixture"
+        mode = "unconfigured"
 
     db_url = os.environ.get("DATABASE_URL") or None
     if not db_url and os.environ.get("PGHOST"):

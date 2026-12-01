@@ -1,57 +1,142 @@
-"""Integration tests for the self-contained MCP prototype (no real Gmail or network)."""
+"""Integration tests for LifeAnchor case lifecycle using mocked live Gmail MCP."""
 import os
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+
 from fastapi.testclient import TestClient
-from backend.main import app,TRACE
+
+from backend.main import TRACE, app
+from backend.mcp_bridge import call_mcp as real_call_mcp
+
 
 class LifeAnchorFlow(unittest.TestCase):
     def setUp(self):
-        self.tmp=tempfile.TemporaryDirectory()
-        self.db=Path(self.tmp.name)/"test.sqlite3"
-        # bridge intentionally uses a fixed local DB path; reset at each test
-        self.client=TestClient(app)
-        result=self.client.post("/api/demo/reset")
-        self.assertEqual(result.status_code,200,result.text)
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = Path(self.tmp.name) / "test.sqlite3"
+        self.client = TestClient(app)
+        result = self.client.post("/api/cases/reset")
+        self.assertEqual(result.status_code, 200, result.text)
         TRACE.clear()
-    def tearDown(self):
-        self.client.post("/api/demo/reset")
-        self.tmp.cleanup()
-    def test_refund_lifecycle_and_approval(self):
-        r=self.client.post("/api/demo/discover")
-        self.assertEqual(r.status_code,200,r.text)
-        cid=r.json()["case_id"]
-        state=self.client.get("/api/state").json()
-        self.assertTrue(any(c["id"]==cid for c in state["cases"]))
-        # An unrelated or wrong-amount message must not close the case
-        for scenario in ("none","wrong_order","wrong_amount"):
-            r=self.client.post("/api/demo/check",json={"case_id":cid,"scenario":scenario})
-            self.assertEqual(r.status_code,200,r.text)
-            self.assertNotEqual(r.json()["status"],"resolved")
-        # A merchant-issued email alone does NOT prove bank receipt
-        r=self.client.post("/api/demo/check",json={"case_id":cid,"scenario":"matching_issued"})
-        self.assertEqual(r.json()["status"],"awaiting_user_confirmation")
-        r=self.client.post("/api/demo/draft",json={"case_id":cid})
-        aid=r.json()["action_id"]
-        r=self.client.post("/api/demo/review",json={"case_id":cid,"action_id":aid,"decision":"approve"})
-        self.assertEqual(r.json()["status"],"approved_not_sent")
-        self.assertFalse(r.json()["sent"])
-        r=self.client.post("/api/demo/verify",json={"case_id":cid})
-        self.assertTrue(r.json()["verified"])
-        self.assertEqual(r.json()["status"],"resolved")
-        # State persists in SQLite after calls end
-        self.assertEqual(self.client.get("/api/state").json()["cases"][0]["status"],"resolved")
-    def test_manual_responsibility(self):
-        result=self.client.post("/api/cases",json={"title":"Submit internship application","category":"application"})
-        self.assertEqual(result.status_code,200,result.text)
-        self.assertTrue(result.json()["case_id"].startswith("LA-"))
-    def test_invalid_check(self):
-        r=self.client.post("/api/demo/discover")
-        cid=r.json()["case_id"]
-        r=self.client.post("/api/demo/check",json={"case_id":cid,"scenario":"not_a_case"})
-        self.assertEqual(r.status_code,400)
 
-if __name__=="__main__":
+    def tearDown(self):
+        self.client.post("/api/cases/reset")
+        self.tmp.cleanup()
+
+    def test_refund_lifecycle_from_live_gmail(self):
+        discovered_msg = {
+            "id": "gmail-msg-101",
+            "subject": "Return accepted for Order #8841",
+            "merchant": "Acme Audio",
+            "order_id": "8841",
+            "amount": 1999,
+            "due_at": "2026-11-23",
+            "category": "refund",
+            "snippet": "Refund of ₹1,999 expected by 2026-11-23.",
+        }
+
+        def mcp_router(server, tool, args=None):
+            if server == "gmail_read" and tool == "search_messages":
+                return {"messages": [discovered_msg], "count": 1, "simulated": False}
+            if server == "gmail_read" and tool == "check_refund_update":
+                q = (args or {}).get("query", "")
+                if q == "none":
+                    return {"email": None, "simulated": False}
+                if q == "wrong_order":
+                    return {"email": {"id": "m-other", "order_id": "9999", "amount": 1999}, "simulated": False}
+                if q == "wrong_amount":
+                    return {"email": {"id": "m-amt", "order_id": "8841", "amount": 500}, "simulated": False}
+                return {"email": {"id": "m-issued", "order_id": "8841", "amount": 1999, "refund_status": "merchant_refund_issued", "subject": "Refund issued"}, "simulated": False}
+            return real_call_mcp(server, tool, args)
+
+        with patch.dict(os.environ, {"GMAIL_MODE": "live", "GMAIL_ACCESS_TOKEN": "tok"}):
+            with patch("backend.main.call_mcp", side_effect=mcp_router):
+                r = self.client.post("/api/cases/discover", json={"query": "refund"})
+                self.assertEqual(r.status_code, 200, r.text)
+                cid = r.json()["case_id"]
+                self.assertEqual(r.json()["created_count"], 1)
+
+                # Mismatched or missing emails must not resolve the case
+                for q in ("none", "wrong_order", "wrong_amount"):
+                    chk = self.client.post("/api/cases/check", json={"case_id": cid, "query": q})
+                    self.assertEqual(chk.status_code, 200, chk.text)
+                    self.assertNotEqual(chk.json()["status"], "resolved")
+
+                # Matching email moves to awaiting_user_confirmation
+                chk = self.client.post("/api/cases/check", json={"case_id": cid, "query": "8841"})
+                self.assertEqual(chk.json()["status"], "awaiting_user_confirmation")
+
+        # Draft, approve locally, verify
+        aid = self.client.post("/api/cases/draft", json={"case_id": cid}).json()["action_id"]
+        rev = self.client.post("/api/cases/review", json={"case_id": cid, "action_id": aid, "decision": "approve"})
+        self.assertEqual(rev.json()["status"], "approved_not_sent")
+        self.assertFalse(rev.json()["sent"])
+
+        ver = self.client.post("/api/cases/verify", json={"case_id": cid})
+        self.assertTrue(ver.json()["verified"])
+        self.assertEqual(ver.json()["status"], "resolved")
+
+    def test_manual_responsibility(self):
+        result = self.client.post("/api/cases", json={"title": "Submit internship application", "category": "application"})
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertTrue(result.json()["case_id"].startswith("LA-"))
+
+    def test_discover_requires_connected_gmail(self):
+        with patch.dict(
+            os.environ,
+            {
+                "GMAIL_MODE": "",
+                "GMAIL_ACCESS_TOKEN": "",
+                "GMAIL_REFRESH_TOKEN": "",
+                "GMAIL_TOKEN_FILE": "__nonexistent_token__.json",
+            },
+        ):
+            r = self.client.post("/api/cases/discover", json={"query": "refund"})
+            self.assertEqual(r.status_code, 400)
+
+    def test_discover_groups_same_sender_into_single_case(self):
+        # Gmail returns newest first: [followup_msg, initial_msg]
+        initial_msg = {
+            "id": "m-init-1",
+            "subject": "Return Approved for Order #4821",
+            "merchant": "Acme Audio Support",
+            "sender_email": "seller@example.com",
+            "order_id": "4821",
+            "amount": 1000,
+            "due_at": "2026-12-06",
+            "category": "refund",
+            "snippet": "Your return request for Order #4821 has been accepted.",
+            "body": "Your return request for Order #4821 in the amount of ₹1000 has been accepted.",
+        }
+        followup_msg = {
+            "id": "m-upd-2",
+            "subject": "Refund Issued for Order #4821",
+            "merchant": "Acme Audio Support",
+            "sender_email": "seller@example.com",
+            "order_id": "4821",
+            "amount": 1000,
+            "category": "refund",
+            "snippet": "Your refund of ₹1000 for Order #4821 has been issued.",
+            "body": "Good news! Your refund of ₹1000 for Order #4821 has been issued.",
+        }
+
+        def mcp_router(server, tool, args=None):
+            if server == "gmail_read" and tool == "search_messages":
+                return {"messages": [followup_msg, initial_msg], "count": 2, "simulated": False}
+            return real_call_mcp(server, tool, args)
+
+        with patch.dict(os.environ, {"GMAIL_MODE": "live", "GMAIL_ACCESS_TOKEN": "tok", "GEMINI_API_KEY": ""}):
+            with patch("backend.main.call_mcp", side_effect=mcp_router):
+                res = self.client.post("/api/cases/discover", json={"query": "refund"})
+                self.assertEqual(res.status_code, 200, res.text)
+                data = res.json()
+                self.assertEqual(data["created_count"], 1)
+                self.assertEqual(len(self.client.get("/api/state").json()["cases"]), 1)
+                case = self.client.get("/api/state").json()["cases"][0]
+                self.assertEqual(case["status"], "awaiting_user_confirmation")
+                self.assertEqual(len(case["evidence"]), 1)
+
+
+if __name__ == "__main__":
     unittest.main()

@@ -6,6 +6,7 @@ import json
 import os
 import re
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -153,10 +154,86 @@ def _search(client: httpx.Client, headers: dict[str, str], query: str, max_resul
 
 
 def _parse_amount(text: str) -> int | None:
-    match = re.search(r"(?:₹|INR|USD|\$)\s*([0-9][0-9,]*)", text)
+    match = re.search(r"(?:₹|Rs\.?|INR|USD|\$|EUR|€|£)\s*([0-9][0-9,]*)", text, re.IGNORECASE)
     if not match:
         return None
     return int(match.group(1).replace(",", ""))
+
+
+def _parse_order_id(text: str) -> str | None:
+    match = re.search(r"(?:order|ref(?:erence)?|ticket|booking|invoice)\s*(?:id|no\.?|number|#|:)?\s*#?\s*([A-Z0-9-]{3,24})", text, re.IGNORECASE)
+    if match:
+        return match.group(1)
+    hash_match = re.search(r"#([0-9]{4,12})\b", text)
+    return hash_match.group(1) if hash_match else None
+
+
+def _parse_merchant(from_header: str) -> str:
+    if "<" in from_header:
+        name = from_header.split("<", 1)[0].strip().strip('"')
+        if name:
+            return name
+    return from_header.strip() or "Unknown sender"
+
+
+def _parse_due_date(text: str) -> str | None:
+    iso = re.search(r"\b(20[2-9][0-9]-[01][0-9]-[0-3][0-9])\b", text)
+    if iso:
+        return iso.group(1)
+    days = re.search(r"(?:within|in)\s+(\d{1,2})\s+(?:business\s+|working\s+)?days?", text, re.IGNORECASE)
+    if days:
+        target = datetime.now(timezone.utc).date() + timedelta(days=int(days.group(1)))
+        return target.isoformat()
+    return None
+
+
+def _infer_category(text: str) -> str:
+    low = text.lower()
+    if any(k in low for k in ("refund", "return", "reimburse", "chargeback")):
+        return "refund"
+    if any(k in low for k in ("application", "interview", "offer", "internship", "job")):
+        return "application"
+    if any(k in low for k in ("appointment", "booking", "reservation", "schedule")):
+        return "appointment"
+    return "personal"
+
+
+def _infer_refund_status(text: str) -> str:
+    low = text.lower()
+    if any(k in low for k in ("denied", "rejected", "declined", "not eligible", "ineligible", "cannot issue")):
+        return "refund_denied"
+    if any(k in low for k in ("credited to your account", "bank credited", "deposited to your", "amount credited")):
+        return "bank_credited"
+    if (
+        any(k in low for k in ("refund issued", "refund has been issued", "refund processed", "refund initiated", "status: issued"))
+        and "not yet issued" not in low
+        and "once the refund is complete" not in low
+    ):
+        return "merchant_refund_issued"
+    if any(k in low for k in ("delay", "delayed", "still under review", "investigating")):
+        return "delayed_or_pending"
+    if any(k in low for k in ("return approved", "return accepted", "refund expected by")):
+        return "return_accepted"
+    return "general_update"
+
+
+def _parse_sender_email(from_header: str) -> str:
+    match = re.search(r"<([^>]+)>", from_header)
+    if match:
+        return match.group(1).strip().lower()
+    return from_header.strip().lower()
+
+
+def _enrich_message(msg: dict[str, Any]) -> dict[str, Any]:
+    combined = f"{msg.get('subject', '')}\n{msg.get('snippet', '')}\n{msg.get('body', '')}"
+    msg["merchant"] = _parse_merchant(msg.get("from", ""))
+    msg["sender_email"] = _parse_sender_email(msg.get("from", ""))
+    msg["order_id"] = _parse_order_id(combined)
+    msg["amount"] = _parse_amount(combined)
+    msg["due_at"] = _parse_due_date(combined)
+    msg["category"] = _infer_category(combined)
+    msg["refund_status"] = _infer_refund_status(combined)
+    return msg
 
 
 def execute(name: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -173,34 +250,33 @@ def execute(name: str, args: dict[str, Any]) -> dict[str, Any]:
             if not query:
                 raise ValueError("query is required")
             max_results = int(args.get("max_results", 5))
-            messages = _search(client, auth_headers, query, max_results=max_results)
+            messages = [_enrich_message(m) for m in _search(client, auth_headers, query, max_results=max_results)]
             return {"messages": messages, "count": len(messages), "scope": READONLY_SCOPE, "simulated": False}
 
         if name == "get_message":
             msg_id = str(args.get("message_id", "")).strip()
             if not msg_id:
                 raise ValueError("message_id is required")
-            return {"message": _fetch_message(client, auth_headers, msg_id), "scope": READONLY_SCOPE, "simulated": False}
+            return {"message": _enrich_message(_fetch_message(client, auth_headers, msg_id)), "scope": READONLY_SCOPE, "simulated": False}
 
         if name == "search_return_email":
             query = str(args.get("query", "return OR refund")).strip()
             messages = _search(client, auth_headers, query, max_results=1)
             if not messages:
                 return {"found": False, "email": None, "simulated": False}
-            msg = messages[0]
-            msg["amount"] = _parse_amount(f"{msg.get('subject', '')} {msg.get('snippet', '')}")
-            return {"found": True, "email": msg, "simulated": False}
+            return {"found": True, "email": _enrich_message(messages[0]), "simulated": False}
 
         if name == "check_refund_update":
             order_id = str(args.get("order_id", "")).strip()
             query = str(args.get("query", "")).strip() or (f"refund {order_id}".strip() if order_id else "refund")
-            messages = _search(client, auth_headers, query, max_results=1)
-            if not messages:
+            messages = _search(client, auth_headers, query, max_results=10)
+            exclude_ids = set(args.get("exclude_ids") or [])
+            if args.get("exclude_id"):
+                exclude_ids.add(str(args["exclude_id"]).strip())
+            candidates = [m for m in messages if m.get("id") not in exclude_ids]
+            if not candidates:
                 return {"email": None, "simulated": False}
-            msg = messages[0]
-            msg["order_id"] = order_id or None
-            msg["amount"] = _parse_amount(f"{msg.get('subject', '')} {msg.get('snippet', '')}")
-            return {"email": msg, "simulated": False}
+            return {"email": _enrich_message(candidates[0]), "simulated": False}
 
     raise ValueError(f"Tool not found: {name}")
 

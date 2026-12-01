@@ -91,7 +91,7 @@ aws cloudformation deploy \
     VpcId=<YOUR_VPC_ID> \
     SubnetIds=<SUBNET_1>,<SUBNET_2> \
     DesiredCount=0 \
-    GmailMode=fixture
+    GmailMode=unconfigured
 ```
 
 2. Build and push the container image to the stack's ECR repository:

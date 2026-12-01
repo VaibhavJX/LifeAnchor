@@ -5,6 +5,7 @@ import hmac
 import json
 import os
 import secrets
+import sys
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -15,20 +16,27 @@ from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import FileResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
-from .config import Settings, get_settings
+from .config import Settings, get_settings, load_dotenv
 from .integrations.elevenlabs_client import (
     ElevenLabsNotConfiguredError,
     build_case_summary_text,
     synthesize_voice_summary,
 )
+from .integrations.email_analyzer import analyze_email_meaning, generate_followup_draft
 from .integrations.n8n_client import N8nNotConfiguredError, trigger_followup_workflow
 from .mcp_bridge import call_mcp
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+import seller_test_bot
 app = FastAPI(title="LifeAnchor — MCP Follow-through", version="0.2")
 TRACE: list[dict[str, Any]] = []
 OAUTH_STATES: set[str] = set()
 GMAIL_READONLY_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
+GMAIL_COMPOSE_SCOPE = "https://www.googleapis.com/auth/gmail.compose"
+GMAIL_SCOPES = f"{GMAIL_READONLY_SCOPE} {GMAIL_COMPOSE_SCOPE}"
 
 
 def mcp(server: str, tool: str, args: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -60,10 +68,12 @@ def mcp(server: str, tool: str, args: dict[str, Any] | None = None) -> dict[str,
         raise HTTPException(status_code=400, detail=str(exc))
 
 
-def _active_gmail_server(settings: Settings) -> str:
-    if settings.gmail_mode == "live":
-        return "gmail_read"
-    return "gmail_demo"
+def _require_live_gmail(settings: Settings) -> None:
+    if settings.gmail_mode != "live" or not settings.gmail_live_configured:
+        raise HTTPException(
+            status_code=400,
+            detail="Gmail is not connected. Click 'Connect Gmail' to authorize OAuth access first.",
+        )
 
 
 def _find_case(case_id: str) -> dict[str, Any]:
@@ -81,13 +91,58 @@ class NewCase(BaseModel):
     due_at: str | None = None
 
 
-class Followup(BaseModel):
+class DiscoverRequest(BaseModel):
+    query: str = Field(default="refund OR return OR order OR invoice", min_length=1, max_length=300)
+    max_results: int = Field(default=5, ge=1, le=20)
+
+
+class FollowupCheckRequest(BaseModel):
     case_id: str
-    scenario: str
+    query: str | None = Field(default=None, max_length=300)
 
 
 class CaseId(BaseModel):
     case_id: str
+
+
+class SlaCheckRequest(BaseModel):
+    case_id: str | None = None
+    as_of: str | None = None
+    notify_n8n: bool = False
+
+
+class DraftRequest(BaseModel):
+    case_id: str
+    escalation_tier: int | None = Field(default=None, ge=0, le=3)
+
+
+class DraftDeliveryRequest(BaseModel):
+    case_id: str
+    action_id: str
+    to: str = Field(pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+    subject: str | None = Field(default=None, max_length=200)
+    body: str | None = Field(default=None, max_length=4000)
+    thread_id: str | None = None
+
+
+class SellerBotSendRequest(BaseModel):
+    scenario: str = Field(pattern=r"^(return_accepted|wrong_order|wrong_amount|refund_issued)$")
+    order_id: str = seller_test_bot.DEFAULT_ORDER_ID
+    wrong_order_id: str = seller_test_bot.DEFAULT_WRONG_ORDER_ID
+    amount: str = seller_test_bot.DEFAULT_AMOUNT
+    wrong_amount: str = seller_test_bot.DEFAULT_WRONG_AMOUNT
+    due_date: str | None = None
+    days_offset: int | None = None
+    merchant: str = seller_test_bot.DEFAULT_MERCHANT_NAME
+    recipient_override: str | None = None
+    dry_run: bool = False
+
+
+class SellerBotAutoReplyRequest(BaseModel):
+    amount: str = seller_test_bot.DEFAULT_AMOUNT
+    merchant: str = seller_test_bot.DEFAULT_MERCHANT_NAME
+    recipient_override: str | None = None
+    dry_run: bool = False
 
 
 class Review(BaseModel):
@@ -119,8 +174,11 @@ class N8nCallbackRequest(BaseModel):
 @app.get("/api/state")
 def state() -> dict[str, Any]:
     settings = get_settings()
+    cases_payload = mcp("lifeledger", "get_cases")
+    sla_payload = mcp("lifeledger", "evaluate_sla_drift", {"record_events": False})
     return {
-        **mcp("lifeledger", "get_cases"),
+        **cases_payload,
+        "sla": sla_payload,
         "trace": TRACE,
         "gmail_mode": settings.gmail_mode,
         "mcp_mode": "JSON-RPC over stdio",
@@ -183,7 +241,7 @@ def gmail_oauth_start() -> RedirectResponse:
             "client_id": settings.gmail_client_id,
             "redirect_uri": settings.gmail_redirect_uri,
             "response_type": "code",
-            "scope": GMAIL_READONLY_SCOPE,
+            "scope": GMAIL_SCOPES,
             "access_type": "offline",
             "prompt": "consent",
             "state": state_token,
@@ -240,7 +298,7 @@ def gmail_oauth_callback(code: str = "", state: str = "", error: str = "") -> Re
             {
                 "email": email_address,
                 "refresh_token": refresh_token,
-                "scope": GMAIL_READONLY_SCOPE,
+                "scope": GMAIL_SCOPES,
             },
             indent=2,
         ),
@@ -261,22 +319,12 @@ def gmail_oauth_disconnect() -> dict[str, Any]:
 
 @app.post("/api/gmail/search")
 def gmail_search(item: GmailSearchRequest) -> dict[str, Any]:
-    settings = get_settings()
-    server = _active_gmail_server(settings)
-    if server == "gmail_read":
-        return mcp(
-            "gmail_read",
-            "search_messages",
-            {"query": item.query, "max_results": item.max_results},
-        )
-    found = mcp("gmail_demo", "search_return_email", {"query": item.query})
-    email = found.get("email")
-    return {
-        "messages": [email] if email else [],
-        "count": 1 if email else 0,
-        "scope": "fixture",
-        "simulated": True,
-    }
+    _require_live_gmail(get_settings())
+    return mcp(
+        "gmail_read",
+        "search_messages",
+        {"query": item.query, "max_results": item.max_results},
+    )
 
 
 @app.post("/api/integrations/elevenlabs/summarize")
@@ -320,30 +368,107 @@ def n8n_callback(
     )
 
 
-@app.post("/api/demo/discover")
-def discover() -> dict[str, Any]:
-    found = mcp("gmail_demo", "search_return_email", {"query": "order 1042"})
-    email = found["email"]
-    old = mcp("lifeledger", "get_cases")["cases"]
-    for c in old:
-        if c["source_ref"] == email["id"]:
-            return {"case_id": c["id"], "already_existing": True}
-    r = mcp(
-        "lifeledger",
-        "create_life_case",
-        {
-            "title": "Track ₹2,499 headphone refund",
-            "category": "refund",
-            "description": "Awaiting refund from " + email["merchant"],
-            "source_ref": email["id"],
-            "source_type": "Gmail fixture",
-            "amount": email["amount"],
-            "order_id": email["order_id"],
-            "merchant": email["merchant"],
-            "due_at": email["expected_date"],
-        },
-    )
-    return {**r, "source": email, "simulated": True}
+@app.post("/api/cases/discover")
+def discover_from_gmail(item: DiscoverRequest | None = None) -> dict[str, Any]:
+    _require_live_gmail(get_settings())
+    req = item or DiscoverRequest()
+    found = mcp("gmail_read", "search_messages", {"query": req.query, "max_results": req.max_results})
+    messages = found.get("messages", [])
+    existing_cases = mcp("lifeledger", "get_cases").get("cases", [])
+
+    seen_msg_ids: set[str] = set()
+    by_sender: dict[str, dict[str, Any]] = {}
+    for c in existing_cases:
+        if c.get("source_ref"):
+            seen_msg_ids.add(str(c["source_ref"]))
+        for ev in c.get("evidence", []):
+            if ev.get("source_ref"):
+                seen_msg_ids.add(str(ev["source_ref"]))
+        sender_key = (c.get("merchant") or "").strip().lower()
+        if sender_key and sender_key not in by_sender:
+            by_sender[sender_key] = c
+
+    created_ids: list[str] = []
+    updated_ids: list[str] = []
+    skipped = 0
+
+    # Process oldest-first so the earliest email creates the case and newer ones attach as updates
+    for msg in reversed(messages):
+        msg_id = msg.get("id")
+        if not msg_id or msg_id in seen_msg_ids:
+            skipped += 1
+            continue
+
+        merchant = (msg.get("merchant") or msg.get("sender_email") or "Unknown sender").strip()
+        sender_key = merchant.lower()
+        sender_email_key = (msg.get("sender_email") or "").strip().lower()
+        existing_case = by_sender.get(sender_key) or (by_sender.get(sender_email_key) if sender_email_key else None)
+
+        if existing_case:
+            cid = existing_case["id"]
+            analysis = analyze_email_meaning(
+                subject=msg.get("subject", ""),
+                body=msg.get("body", ""),
+                snippet=msg.get("snippet", ""),
+                case_context=existing_case,
+            )
+            msg["intent"] = analysis["intent"]
+            msg["meaning_summary"] = analysis["summary"]
+            msg["analyzer"] = analysis["analyzer"]
+            mcp("lifeledger", "record_followup_check", {"case_id": cid, "email": msg})
+            if cid not in updated_ids and cid not in created_ids:
+                updated_ids.append(cid)
+            seen_msg_ids.add(msg_id)
+            continue
+
+        title = (msg.get("subject") or "Email responsibility")[:160]
+        if len(title) < 3:
+            title = f"Email from {merchant}"
+        analysis = analyze_email_meaning(
+            subject=msg.get("subject", ""),
+            body=msg.get("body", ""),
+            snippet=msg.get("snippet", ""),
+            case_context={"title": title, "order_id": msg.get("order_id"), "amount": msg.get("amount"), "merchant": merchant},
+        )
+        desc = analysis.get("summary") or msg.get("snippet") or ""
+        res = mcp(
+            "lifeledger",
+            "create_life_case",
+            {
+                "title": title,
+                "category": msg.get("category") or "personal",
+                "description": desc,
+                "source_ref": msg_id,
+                "source_type": "Gmail",
+                "amount": msg.get("amount"),
+                "order_id": msg.get("order_id"),
+                "merchant": merchant,
+                "due_at": msg.get("due_at"),
+            },
+        )
+        cid = res["case_id"]
+        created_ids.append(cid)
+        seen_msg_ids.add(msg_id)
+        new_case_stub = {
+            "id": cid,
+            "title": title,
+            "order_id": msg.get("order_id"),
+            "amount": msg.get("amount"),
+            "merchant": merchant,
+        }
+        by_sender[sender_key] = new_case_stub
+        if sender_email_key:
+            by_sender[sender_email_key] = new_case_stub
+
+    return {
+        "created_count": len(created_ids),
+        "updated_count": len(updated_ids),
+        "skipped_count": skipped,
+        "created_case_ids": created_ids,
+        "updated_case_ids": updated_ids,
+        "case_id": (created_ids or updated_ids or [None])[0],
+        "scanned": len(messages),
+    }
 
 
 @app.post("/api/cases")
@@ -351,31 +476,239 @@ def create_case(item: NewCase) -> dict[str, Any]:
     return mcp("lifeledger", "create_life_case", item.model_dump())
 
 
-@app.post("/api/demo/check")
-def check(item: Followup) -> dict[str, Any]:
-    email = mcp("gmail_demo", "check_refund_update", {"scenario": item.scenario})["email"]
+@app.post("/api/cases/check")
+def check_case_updates(item: FollowupCheckRequest) -> dict[str, Any]:
+    _require_live_gmail(get_settings())
+    case = _find_case(item.case_id)
+    query = (item.query or "").strip()
+    if not query:
+        parts = [p for p in (case.get("order_id"), case.get("merchant")) if p]
+        query = " ".join(parts) if parts else case.get("title", "refund")
+    seen_ids = [case.get("source_ref")] + [e.get("source_ref") for e in case.get("evidence", [])]
+    exclude_ids = [str(x) for x in seen_ids if x]
+    email = mcp(
+        "gmail_read",
+        "check_refund_update",
+        {
+            "order_id": case.get("order_id") or "",
+            "query": query,
+            "exclude_ids": exclude_ids,
+        },
+    ).get("email")
+    if email:
+        analysis = analyze_email_meaning(
+            subject=email.get("subject", ""),
+            body=email.get("body", ""),
+            snippet=email.get("snippet", ""),
+            case_context=case,
+        )
+        email["intent"] = analysis["intent"]
+        email["meaning_summary"] = analysis["summary"]
+        email["analyzer"] = analysis["analyzer"]
     return mcp("lifeledger", "record_followup_check", {"case_id": item.case_id, "email": email})
 
 
-@app.post("/api/demo/draft")
-def draft(item: CaseId) -> dict[str, Any]:
-    return mcp("lifeledger", "prepare_followup_draft", item.model_dump())
+@app.get("/api/sla/drift")
+def sla_drift(as_of: str | None = None) -> dict[str, Any]:
+    return mcp("lifeledger", "evaluate_sla_drift", {"as_of": as_of, "record_events": False})
 
 
-@app.post("/api/demo/review")
+@app.post("/api/sla/check")
+def sla_check(item: SlaCheckRequest) -> dict[str, Any]:
+    result = mcp(
+        "lifeledger",
+        "evaluate_sla_drift",
+        {
+            "case_id": item.case_id,
+            "as_of": item.as_of,
+            "record_events": True,
+        },
+    )
+    n8n_triggered = 0
+    if item.notify_n8n:
+        settings = get_settings()
+        if not settings.n8n_enabled:
+            raise HTTPException(
+                status_code=503,
+                detail="n8n is not attached. Set N8N_WEBHOOK_URL to enable SLA escalation triggers.",
+            )
+        all_cases = {c["id"]: c for c in mcp("lifeledger", "get_cases").get("cases", [])}
+        for entry in result.get("cases", []):
+            if entry.get("escalation_tier", 0) > 0 and entry["case_id"] in all_cases:
+                trigger_followup_workflow(
+                    all_cases[entry["case_id"]],
+                    settings,
+                    event=f"sla_tier_{entry['escalation_tier']}_breach",
+                )
+                n8n_triggered += 1
+    return {**result, "n8n_triggered_count": n8n_triggered}
+
+
+@app.post("/api/cases/draft")
+def draft(item: DraftRequest) -> dict[str, Any]:
+    get_settings()  # ensure .env is loaded
+    payload = item.model_dump(exclude_none=True)
+    if os.environ.get("GEMINI_API_KEY", "").strip():
+        case = _find_case(item.case_id)
+        tier = item.escalation_tier or 0
+        gemini_body = generate_followup_draft(case, escalation_tier=tier)
+        if gemini_body:
+            payload["body"] = gemini_body
+    return mcp("lifeledger", "prepare_followup_draft", payload)
+
+
+@app.post("/api/cases/review")
 def review(item: Review) -> dict[str, Any]:
     return mcp("lifeledger", "review_draft", item.model_dump())
 
 
-@app.post("/api/demo/verify")
+def _deliver_draft(item: DraftDeliveryRequest, mode: str) -> dict[str, Any]:
+    settings = get_settings()
+    if settings.gmail_mode != "live" or not settings.gmail_live_configured:
+        raise HTTPException(
+            status_code=400,
+            detail="Connect Gmail (live OAuth) before creating Gmail drafts or sending emails.",
+        )
+    state_data = mcp("lifeledger", "get_cases")
+    case = next((c for c in state_data.get("cases", []) if c.get("id") == item.case_id), None)
+    if not case:
+        raise HTTPException(status_code=404, detail=f"Case not found: {item.case_id}")
+    act = next(
+        (a for a in state_data.get("actions", []) if a.get("id") == item.action_id and a.get("case_id") == item.case_id),
+        None,
+    )
+    if not act:
+        raise HTTPException(status_code=404, detail=f"Action not found: {item.action_id}")
+
+    subject = (item.subject or f"Follow-up: {case.get('title', 'LifeAnchor case')}").strip()
+    body = (item.body or act.get("body", "")).strip()
+    tool_name = "send_message" if mode == "sent" else "create_draft"
+    gmail_res = mcp(
+        "gmail_write",
+        tool_name,
+        {
+            "to": item.to,
+            "subject": subject,
+            "body": body,
+            "thread_id": item.thread_id,
+        },
+    )
+    ledger_res = mcp(
+        "lifeledger",
+        "record_draft_delivery",
+        {
+            "case_id": item.case_id,
+            "action_id": item.action_id,
+            "mode": mode,
+            "to": item.to,
+            "draft_id": gmail_res.get("draft_id"),
+            "message_id": gmail_res.get("message_id"),
+        },
+    )
+    return {**gmail_res, **ledger_res}
+
+
+@app.post("/api/drafts/gmail-draft")
+def create_gmail_draft(item: DraftDeliveryRequest) -> dict[str, Any]:
+    return _deliver_draft(item, mode="draft")
+
+
+@app.post("/api/drafts/send")
+def send_gmail_draft(item: DraftDeliveryRequest) -> dict[str, Any]:
+    return _deliver_draft(item, mode="sent")
+
+
+@app.post("/api/cases/verify")
 def verify(item: CaseId) -> dict[str, Any]:
     return mcp("lifeledger", "verify_completion", {"case_id": item.case_id, "user_confirmed": True})
 
 
-@app.post("/api/demo/reset")
+@app.post("/api/cases/reset")
 def reset() -> dict[str, Any]:
     TRACE.clear()
     return mcp("lifeledger", "reset_demo")
+
+
+@app.get("/api/seller-bot/status")
+def seller_bot_status() -> dict[str, Any]:
+    load_dotenv()
+    seller_email = os.environ.get("SELLER_EMAIL", "").strip() or None
+    has_pw = bool(os.environ.get("SELLER_APP_PASSWORD", "").strip())
+    recipient_email = os.environ.get("TEST_RECIPIENT_EMAIL", "").strip() or None
+    if not recipient_email:
+        settings = get_settings()
+        recipient_email = settings.gmail_connected_email
+    return {
+        "configured": bool(seller_email and has_pw and recipient_email),
+        "seller_email": seller_email,
+        "recipient_email": recipient_email,
+        "has_app_password": has_pw,
+        "default_order_id": seller_test_bot.DEFAULT_ORDER_ID,
+        "default_amount": seller_test_bot.DEFAULT_AMOUNT,
+        "default_merchant": seller_test_bot.DEFAULT_MERCHANT_NAME,
+    }
+
+
+@app.post("/api/seller-bot/send")
+def seller_bot_send(item: SellerBotSendRequest) -> dict[str, Any]:
+    load_dotenv()
+    try:
+        config = seller_test_bot.load_config(
+            merchant_name=item.merchant,
+            recipient_override=item.recipient_override,
+            dry_run=item.dry_run,
+        )
+    except SystemExit as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    msg = seller_test_bot.build_scenario_email(
+        item.scenario,
+        config,
+        order_id=item.order_id,
+        wrong_order_id=item.wrong_order_id,
+        amount=item.amount,
+        wrong_amount=item.wrong_amount,
+        due_date=item.due_date,
+        days_offset=item.days_offset,
+    )
+    preview = seller_test_bot.format_email_preview(msg)
+    if not item.dry_run:
+        try:
+            seller_test_bot.send_email_smtp(msg, config)
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"SMTP send failed: {exc}")
+
+    return {
+        "sent": not item.dry_run,
+        "dry_run": item.dry_run,
+        "scenario": item.scenario,
+        "from": config.seller_email,
+        "to": config.recipient_email,
+        "subject": msg["Subject"],
+        "preview": preview,
+    }
+
+
+@app.post("/api/seller-bot/auto-reply-once")
+def seller_bot_auto_reply(item: SellerBotAutoReplyRequest) -> dict[str, Any]:
+    load_dotenv()
+    try:
+        config = seller_test_bot.load_config(
+            merchant_name=item.merchant,
+            recipient_override=item.recipient_override,
+            dry_run=item.dry_run,
+        )
+        replied = seller_test_bot.poll_and_reply_once(
+            config,
+            default_amount=item.amount,
+            dry_run=item.dry_run,
+        )
+    except SystemExit as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"IMAP auto-reply failed: {exc}")
+
+    return {"replied_count": replied, "dry_run": item.dry_run}
 
 
 @app.get("/")

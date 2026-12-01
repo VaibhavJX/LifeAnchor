@@ -942,12 +942,13 @@ it is untrusted descriptive text. The code consumes the structured status, reaso
 codes, missing-proof codes, simulation flags and case state instead.
 
 Case money is confirmed as integer minor units plus currency. Conversion uses
-`Decimal(amount_minor).scaleb(-scale)` with the currency scale; no float, rounding
-or hard-coded two-decimal assumption. Initial scales match Member 3: INR/USD/EUR/
-GBP/AED=2, JPY=0, BHD/KWD=3. Missing values are omitted. Unsupported currencies,
-negative/non-integer minor units, or conflicting major/minor values fail input
-validation. Display examples: `249900 INR` -> `₹2,499.00`, `2499 JPY` -> `¥2,499`,
-`2499123 BHD` -> `BHD 2,499.123`.
+an exact `Decimal` exponent based on the currency scale, independent of the active
+precision context. The scales match Member 3: INR/USD/EUR/GBP/AED=2, JPY=0,
+BHD/KWD=3. Missing values are omitted. Unsupported currencies, negative or
+non-integer minor units, and conflicting major/minor values fail input validation.
+Refund drafts also reject legacy major-unit amounts that would require rounding.
+For example, `249900 INR` displays as `₹2,499.00`, `2499 JPY` as `¥2,499`,
+`2499123 BHD` as `BHD 2,499.123`, and `249901 USD` as `$2,499.01`.
 
 The compact confirmed case omits category. When no category is supplied, an order
 or refund amount selects refund draft vocabulary only; it does not establish a
@@ -993,12 +994,18 @@ corroboration.
 
 ### Editable draft contract
 
-The local deterministic preview is the authoritative draft. Gemini may only echo
-its exact `FollowupDraftOutput`; any changed character or added fact uses the local
-fallback. No recipient address is accepted or invented. There is no Gmail call,
-send, approval, scheduling, status mutation or database action. Member 3 persists
-only `draft.body` as `draft_text`; approval records the user decision and retains
-`sent:false`.
+`draft_support_followup` renders the validated `FollowupDraftOutput` locally on
+every call. The async signature supports the existing Member 3 call site. The
+renderer selects the display symbol and decimal scale from the case currency and
+formats the authoritative amount. Gemini never receives the draft or its monetary
+fields. Member 3 persists only `draft.body` as `draft_text` and records approval as
+the user's decision with `sent:false`. Preview generation performs no delivery or
+case update.
+
+The original Phase 3 live smoke reported a Gemini echo with U+2020 (`†`) in place
+of U+20B9 (`₹`). The local fallback retained the correct value. An offline
+reproduction verified U+20B9 on the request and that each code point survives
+JSON decoding as received. The echo was redundant and has been removed.
 
 Confirmed refund example:
 
@@ -1045,22 +1052,20 @@ No ElevenLabs dependency, API call, voice selection, audio cache, S3 integration
 
 ### Security, fallbacks and limitations
 
-- Narrator prompts contain only deterministic enum-like plan codes. Draft prompts
-  contain only the already validated local preview, JSON-serialized under a data
-  key. System instructions are separate, automatic function calling is disabled,
-  no tools are supplied and complete output is validated again with Pydantic.
+- Narrator prompts contain only deterministic plan codes. Separate system
+  instructions and disabled function calling constrain the model. Pydantic
+  validates the complete response. Drafts are rendered locally without a prompt.
 - External item/product text is bounded to a small printable allowlist; recognized
   instruction-like text is omitted. Order IDs, money and dates use the existing
   strict validators. Complete bank details, transaction references, merchant text,
   raw email/evidence and nested ProofGap findings are never narrated or logged.
-- Provider and validation failures use deterministic text/draft fallbacks. Invalid
-  authoritative inputs raise sanitized `AIInputValidationError`; an invalid case is
-  not silently converted to a plausible draft. Existing `AIError` diagnostics,
-  lazy client initialization, 15-second attempt timeout, 47-second total budget,
-  bounded retries, model, SDK and API version remain unchanged.
-- Structural isolation, restricted capabilities, exact plan/preview comparison and
-  local deterministic rendering reduce prompt-injection risk; they do not make an
-  AI layer a security boundary. ProofGap remains the only verification authority.
+- Provider and response-validation failures return the deterministic explanation.
+  Drafts use the same local renderer regardless of Gemini availability. Invalid
+  authoritative inputs raise sanitized `AIInputValidationError`. The explanation
+  provider path uses the shared diagnostics, 15-second attempt timeout, 47-second
+  total budget and bounded retries.
+- Exact plan validation and local rendering keep model-generated facts out of
+  explanation text. ProofGap remains the only verification authority.
 
 ### Phase 3 tests and live smoke
 
@@ -1070,36 +1075,36 @@ Offline Phase 3 tests:
 .venv/Scripts/python.exe -m unittest discover -s tests -p test_member1_narration.py -v
 ```
 
-All checked-out tests should continue to run through the isolated database harness
-documented above. The initial Phase 3 result is **148 discovered, 141 passed,
-0 failed, 7 skipped**. The skips are the Phase 1 live intent test, three Phase 2
-live evidence tests and three Phase 3 live narration tests. Phase 3 contributes 48
-passing offline tests and 3 opt-in live tests. Standard provider calls are mocked;
-the shared three lifecycle tests pass against a temporary database. `pip check`,
-scope review, diff review and secret scanning are final delivery gates.
+The currency fix passed the full isolated-database regression suite with **148
+discovered, 142 passed, 0 failed, 6 skipped**, including the three shared lifecycle
+tests. The skips cover one live intent test, three live evidence tests and two live
+explanation tests. Draft regressions test the production local path, including exact
+formatting, UTF-8 JSON round trips and independence from provider responses.
 
 In the PowerShell terminal already containing `GEMINI_API_KEY` and `GEMINI_MODEL`,
-run exactly the three fixed synthetic Phase 3 calls:
+run the two live explanation cases and the local draft regressions.
 
 ```powershell
 Set-Location 'C:\Users\admin\Documents\LifeAnchor'
 $env:LIFEANCHOR_RUN_LIVE_NARRATION = '1'
 .venv/Scripts/python.exe -m unittest discover -s tests -p test_member1_narration.py -k test_live_ -v
 Remove-Item Env:LIFEANCHOR_RUN_LIVE_NARRATION
+.venv/Scripts/python.exe -m unittest discover -s tests -p test_member1_narration.py -k DraftTests -v
 ```
 
-Each live test asserts that the provider completed rather than silently falling
-back, then prints `LIVE_NARRATION_MERCHANT`, `LIVE_NARRATION_BANK` or
-`LIVE_NARRATION_DRAFT` using synthetic data only. No diagnostic probe, Gmail access,
-email send or case mutation occurs. The agent environment cannot see variables set
-in the user's separate terminal, so live results must be reported from that command.
+Each live test requires a completed Gemini response and exact validation of the
+returned plan before printing `LIVE_NARRATION_MERCHANT` or `LIVE_NARRATION_BANK`
+using synthetic data. The user's original live run passed both explanations.
+The local draft regression covers the former live draft fixture and asserts that
+no provider call occurs. Draft success is independent of the live explanation
+results. The corrected revision was verified offline in the agent environment.
 
 ### Member 3 / Member 4 handoff and Phase 3 boundary
 
 Member 3: pass the confirmed case and complete ProofGap snapshot exactly as shown;
 do not pre-render residual text or substitute workflow status for verification
-status. Await explanations/drafts outside database transactions, persist the draft
-body only as an editable preview, expose `sent:false`, and keep all authorization,
+status. Await the Gemini-backed explanation outside database transactions. Persist
+the draft body only as an editable preview, expose `sent:false`, and keep all authorization,
 ownership, ProofGap and approval decisions in Member 3 code. No narrator failure can
 change the deterministic result because a local fallback is always available.
 

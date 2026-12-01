@@ -173,7 +173,9 @@ def _major_from_minor(raw: object, currency: str | None) -> Decimal | None:
         return None
     if type(raw) is not int or raw < 0 or currency not in _CURRENCY_SCALE:
         raise NarrationInputError("case amount_minor requires a supported currency and nonnegative integer")
-    return Decimal(raw).scaleb(-_CURRENCY_SCALE[currency])
+    # Setting the exponent directly keeps every digit even under a low-precision Decimal context.
+    digits = Decimal(raw).as_tuple().digits
+    return Decimal((0, digits, -_CURRENCY_SCALE[currency]))
 
 
 def _clean_major(raw: object) -> Decimal | None:
@@ -363,7 +365,12 @@ def _money_text(case: CaseFacts) -> str | None:
         return None
     places = _CURRENCY_SCALE[case.currency]
     prefix = _CURRENCY_DISPLAY[case.currency]
-    return f"{prefix}{case.amount:,.{places}f}"
+    whole, _, fraction = format(case.amount, ",f").partition(".")
+    if fraction[places:].strip("0"):
+        raise NarrationInputError("case amount exceeds the currency's minor-unit precision")
+    if places == 0:
+        return f"{prefix}{whole}"
+    return f"{prefix}{whole}.{fraction[:places].ljust(places, '0')}"
 
 
 _GAP_PHRASES = {
@@ -403,9 +410,9 @@ def deterministic_draft(case: CaseFacts, missing_gaps: Sequence[str]) -> Followu
     """Build a local editable preview. It has no recipient and performs no action."""
     if case.status_hint is not None and case.status_hint.casefold() in _RESOLVED_WORKFLOW_STATES:
         return FollowupDraftOutput(subject=None, body=None)
-    money = _money_text(case)
     missing = _missing_phrase(missing_gaps)
     if case.category == "refund":
+        money = _money_text(case)
         subject = "Refund status update" + (f" for order {case.order_id}" if case.order_id else "")
         details = []
         if case.item_name:

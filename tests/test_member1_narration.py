@@ -3,6 +3,7 @@
 import json
 import os
 import unittest
+from decimal import localcontext
 from unittest.mock import AsyncMock, patch
 
 from google.genai import types
@@ -172,6 +173,16 @@ class NarrationTests(unittest.IsolatedAsyncioTestCase):
         self.provider.return_value = response(text="not json")
         self.assertIn("merchant evidence", await ai.explain_proofgap(case(), proof()))
 
+    async def test_model_financial_claim_is_rejected_and_explanation_falls_back(self):
+        self.provider.side_effect = None
+        plan = ai.expected_plan(ai.prepare_gap(proof())).model_dump()
+        self.provider.return_value = response(plan | {"amount": "9999.00", "currency": "USD"})
+        result = await ai.explain_proofgap(case(), proof())
+        self.provider.assert_awaited_once()
+        self.assertEqual(result, ai.render_explanation(ai.prepare_case(case()), ai.prepare_gap(proof())))
+        self.assertNotIn("9999", result)
+        self.assertNotIn("USD", result)
+
     async def test_timeout_uses_explanation_fallback(self):
         self.provider.side_effect = ai.AITimeoutError("safe")
         self.assertIn("merchant evidence", await ai.explain_proofgap(case(), proof()))
@@ -218,33 +229,42 @@ class NarrationTests(unittest.IsolatedAsyncioTestCase):
 
 class DraftTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        self.provider = AsyncMock(side_effect=echo_authoritative)
-        self.patch = patch.object(ai, "_generate_response", self.provider)
-        self.patch.start()
-
-    def tearDown(self):
-        self.patch.stop()
+        self.provider = self.enterContext(patch.object(ai, "_generate_response", new_callable=AsyncMock))
+        self.addCleanup(self.provider.assert_not_called)
 
     async def test_refund_followup_uses_confirmed_minor_units(self):
         result = await ai.draft_support_followup(
             case(promised_at="2026-12-05T00:00:00+00:00"),
             ["bank_credit_evidence_or_owner_confirmation"],
         )
-        self.assertEqual(result.subject, "Refund status update for order 1042")
-        self.assertIn("₹2,499.00", result.body)
-        self.assertIn("2026-12-05", result.body)
-        self.assertIn("refund transaction reference", result.body)
+        self.assertEqual(result, ai.FollowupDraftOutput(
+            subject="Refund status update for order 1042",
+            body=(
+                "Hello,\n\nI am following up on my refund under order 1042, for ₹2,499.00, "
+                "promised by 2026-12-05. Could you please confirm the current status and "
+                "provide the refund transaction reference and current processing status?\n\nThank you."
+            ),
+        ))
 
-    async def test_currency_minor_unit_precision_is_not_assumed_two(self):
-        jpy = await ai.draft_support_followup(
-            case(amount_minor=2499, currency="JPY"), []
-        )
-        bhd = await ai.draft_support_followup(
-            case(amount_minor=2499123, currency="BHD"), []
-        )
-        self.assertIn("¥2,499", jpy.body)
-        self.assertNotIn("¥2,499.00", jpy.body)
-        self.assertIn("BHD 2,499.123", bhd.body)
+    async def test_currency_specific_minor_unit_formatting(self):
+        for currency, minor_units, expected in (
+            ("JPY", 2499, "¥2,499"),
+            ("BHD", 2499123, "BHD 2,499.123"),
+            ("USD", 249901, "$2,499.01"),
+        ):
+            with self.subTest(currency=currency):
+                result = await ai.draft_support_followup(case(amount_minor=minor_units, currency=currency), [])
+                self.assertIn(f"for {expected}.", result.body)
+
+    async def test_rupee_sign_survives_literal_and_escaped_utf8_json(self):
+        result = await ai.draft_support_followup(case(), [])
+        for ensure_ascii, expected_bytes in ((False, b"\xe2\x82\xb92,499.00"), (True, b"\\u20b92,499.00")):
+            with self.subTest(ensure_ascii=ensure_ascii):
+                wire = result.model_dump_json(ensure_ascii=ensure_ascii).encode("utf-8")
+                self.assertIn(expected_bytes, wire)
+                restored = ai.FollowupDraftOutput.model_validate_json(wire)
+                self.assertEqual(restored, result)
+                self.assertIn("₹2,499.00", restored.body)
 
     async def test_missing_monetary_value_is_omitted(self):
         result = await ai.draft_support_followup(case(amount_minor=None, currency=None), [])
@@ -263,6 +283,20 @@ class DraftTests(unittest.IsolatedAsyncioTestCase):
     async def test_exact_money_precision_for_three_decimal_currency(self):
         result = await ai.draft_support_followup(case(amount_minor=1, currency="KWD"), [])
         self.assertIn("KWD 0.001", result.body)
+
+    async def test_large_minor_unit_amount_is_exact_even_under_low_decimal_precision(self):
+        with localcontext() as context:
+            context.prec = 6
+            result = await ai.draft_support_followup(case(amount_minor=900719925474099301), [])
+        self.assertIn("₹9,007,199,254,740,993.01", result.body)
+
+    async def test_legacy_major_amount_needing_rounding_is_rejected(self):
+        with self.assertRaises(ai.AIInputValidationError):
+            await ai.draft_support_followup(case(amount_minor=None, amount="2499.001"), [])
+
+    async def test_legacy_major_amount_with_extra_trailing_zero_is_exact(self):
+        result = await ai.draft_support_followup(case(amount_minor=None, amount="2499.010"), [])
+        self.assertIn("₹2,499.01", result.body)
 
     async def test_internship_followup_has_no_refund_wording(self):
         internship = {
@@ -308,42 +342,19 @@ class DraftTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("Ignore", result.body)
         self.assertNotIn("tomorrow", result.body)
 
-    async def test_fabricated_amount_from_model_uses_draft_fallback(self):
-        good = await ai.draft_support_followup(case(), [])
-        self.provider.side_effect = None
-        self.provider.return_value = response({"subject": good.subject, "body": good.body + " Amount INR 9999."})
-        result = await ai.draft_support_followup(case(), [])
-        self.assertNotIn("9999", result.body)
-        self.assertIn("₹2,499.00", result.body)
-
-    async def test_fabricated_date_from_model_uses_draft_fallback(self):
-        self.provider.side_effect = None
-        self.provider.return_value = response({"subject": "Refund status update", "body": "Follow up on 2027-01-01."})
-        result = await ai.draft_support_followup(case(), [])
-        self.assertNotIn("2027-01-01", result.body)
-
-    async def test_fabricated_schedule_from_model_uses_draft_fallback(self):
-        self.provider.side_effect = None
-        self.provider.return_value = response({"subject": "Refund status update", "body": "A follow-up is scheduled tomorrow."})
-        result = await ai.draft_support_followup(case(), [])
-        self.assertNotIn("scheduled", result.body.casefold())
-
-    async def test_invalid_model_response_uses_draft_fallback(self):
-        self.provider.side_effect = None
-        self.provider.return_value = response(text="{}")
-        result = await ai.draft_support_followup(case(), [])
-        self.assertIn("₹2,499.00", result.body)
-
-    async def test_timeout_and_rate_limit_use_draft_fallback(self):
-        for error in (ai.AITimeoutError("safe"), ai.AIRateLimitError("safe")):
-            with self.subTest(error=type(error).__name__):
-                self.provider.side_effect = error
+    async def test_provider_currency_substitution_and_changed_amount_cannot_enter_draft(self):
+        for altered in ("†2,499.00", "₹9,999.00"):
+            with self.subTest(altered=altered):
+                self.provider.return_value = response({"subject": "Refund status", "body": f"Refund {altered}."})
                 result = await ai.draft_support_followup(case(), [])
+                self.assertNotIn(altered, result.body)
                 self.assertIn("₹2,499.00", result.body)
 
-    async def test_missing_credentials_use_draft_fallback(self):
-        self.provider.side_effect = ai.AIConfigurationError("safe")
-        self.assertIn("₹2,499.00", (await ai.draft_support_followup(case(), [])).body)
+    async def test_draft_has_no_provider_dependency(self):
+        expected = await ai.draft_support_followup(case(), [])
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "", "GEMINI_MODEL": ""}):
+            self.provider.side_effect = ai.AIConfigurationError("Gemini is unavailable.")
+            self.assertEqual(await ai.draft_support_followup(case(), []), expected)
 
     async def test_unsupported_currency_is_rejected_conservatively(self):
         with self.assertRaises(ai.AIInputValidationError):
@@ -429,18 +440,6 @@ class LiveNarrationSmokeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(generated, ai.expected_plan(ai.prepare_gap(proof("CREDIT_CORROBORATED"))))
         print("LIVE_NARRATION_BANK=" + json.dumps({"text": result}, ensure_ascii=False))
         self.assertIn("simulated bank notice", result.casefold())
-
-    async def test_live_editable_followup_draft(self):
-        result, provider_response = await self._observe_success(
-            lambda: ai.draft_support_followup(
-                case(promised_at="2026-12-05T00:00:00+00:00"),
-                ["bank_credit_evidence_or_owner_confirmation"],
-            )
-        )
-        generated = ai.FollowupDraftOutput.model_validate_json(ai._response_text(provider_response))
-        self.assertEqual(generated, result)
-        print("LIVE_NARRATION_DRAFT=" + result.model_dump_json())
-        self.assertIn("₹2,499.00", result.body)
 
 
 if __name__ == "__main__":

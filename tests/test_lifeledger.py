@@ -11,7 +11,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from secrets import token_urlsafe
 from time import monotonic, sleep
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from auth_test_support import bearer, delete_account, new_account
 
@@ -101,6 +101,26 @@ class LifeLedgerTests(unittest.TestCase):
         self.assertEqual(len(case["evidence"]), 1)
         self.assertEqual(case["evidence"][0]["source_ref"], "synthetic-source-1")
         self.assertEqual(sum(event.get("kind") == "evidence" for event in case["timeline"]), 1)
+
+    def test_recheck_backfills_a_matching_promise_and_preserves_the_saved_date(self):
+        original = source()
+        case_id = self.create_case(source_type="Gmail fixture", category="refund", order_id="1042",
+                                   amount_minor=249900, currency="INR", initial_evidence=original)
+
+        def check(evidence):
+            return lifeledger("apply_fixture_evidence", self.account, {
+                "case_id": case_id, "evidence": evidence, "request_id": uuid4().hex,
+            })["case"]
+
+        wrong = {**original, "order_id": "9999", "promised_date": "2026-11-20"}
+        self.assertIsNone(check([wrong])["promised_at"])
+        good = {**original, "promised_date": "2026-11-23"}
+        competing = {**good, "source_ref": "other-merchant-message", "promised_date": "2026-11-25"}
+        self.assertIsNone(check([good, competing])["promised_at"])
+        checked = check([good])
+        self.assertEqual(checked["promised_at"], "2026-11-23T00:00:00+00:00")
+        self.assertEqual(len(checked["evidence"]), 2)
+        self.assertEqual(check([competing])["promised_at"], checked["promised_at"])
 
     def test_evidence_and_decisions_are_owner_scoped(self):
         other = self.create_account()

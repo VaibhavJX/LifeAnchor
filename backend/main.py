@@ -403,6 +403,7 @@ async def _evidence_row(envelope, extraction):
         "evidence_type": kind, "order_id": _order(claim.order_id),
         "amount_minor": money.minor_units if money else None, "currency": money.currency if money else None,
         "txn_ref": claim.txn_ref, "event_at": f"{claim.event_date.isoformat()}T00:00:00Z" if claim.event_date else None,
+        "promised_date": claim.promised_date.isoformat() if claim.promised_date else None,
     }
 
 

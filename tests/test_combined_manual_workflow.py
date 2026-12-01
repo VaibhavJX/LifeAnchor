@@ -51,6 +51,7 @@ class CombinedManualWorkflowTests(unittest.TestCase):
                 "bank_credit_alert" if "Demo Bank Alert" in body else "merchant_refund_issued")
         return response(dict.fromkeys(EmailEvidenceExtraction.model_fields) | {
             "email_type": kind, "order_id": "1042", "amount": "2499", "currency": "INR",
+            "promised_date": "2026-11-23" if kind == "return_accepted" else None,
             "evidence_quote": body,
         })
 
@@ -80,6 +81,7 @@ class CombinedManualWorkflowTests(unittest.TestCase):
             case_id = opened["case_id"]
             path = f"/api/cases/{case_id}"
             self.assertEqual(opened["case"]["amount_minor"], 249900)
+            self.assertEqual(opened["case"]["promised_at"], "2026-11-23T00:00:00+00:00")
             self.assertEqual(opened["integrations"], {"intent": "gemini", "evidence": "gemini", "explanation": "member1"})
             self.assertEqual({entry["tool"] for entry in opened["trace"] if entry["server"] == "gmail"},
                              {"search_messages", "get_message"})
@@ -94,6 +96,7 @@ class CombinedManualWorkflowTests(unittest.TestCase):
             preview = self.client.post(path + "/approvals", headers=self.headers)
             self.assertEqual(preview.status_code, 201)
             self.assertIn("₹2,499.00", preview.json()["draft_text"])
+            self.assertIn("promised by 2026-11-23", preview.json()["draft_text"])
             self.assertTrue(preview.json()["subject"])
             self.assertFalse(preview.json()["sent"])
             self.assert_status(self.client.post(path + "/confirm-receipt", headers=self.headers, json={"confirmed": True}),

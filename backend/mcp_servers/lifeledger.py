@@ -114,6 +114,7 @@ class EvidenceData(EmptyArgs):
 
 class FixtureEvidence(EvidenceData):
     source_mode: Literal["fixture_demo"]
+    promised_date: date | None = None
 
 
 class CreateCaseArgs(EmptyArgs):
@@ -450,9 +451,25 @@ def _require_fixture_case(item):
 
 def _evaluate_fixture_evidence(session, item, evidence, request_id, *, skip_unchanged=False):
     _require_fixture_case(item)
+    promises = []
     for row in evidence:
-        _append_evidence(session, item, row)
+        fields = dict(row)
+        promised_date = fields.pop("promised_date", None)
+        saved, _ = _append_evidence(session, item, fields)
+        if (promised_date is not None and item.promised_at is None and item.order_id
+                and saved.order_id == item.order_id
+                and all(fields[name] == getattr(saved, name)
+                        for name in ("order_id", "evidence_type", "amount_minor", "currency", "txn_ref"))):
+            promises.append((saved.source_ref, promised_date))
     proof, evidence_ids = _fixture_proof(session, item)
+    if promises:
+        merchant_sources = {finding.source.source_ref for finding in proof.matched_evidence
+                            if finding.source and finding.kind in {
+                                EvidenceKind.RETURN_ACCEPTED, EvidenceKind.MERCHANT_REFUND_CLAIM,
+                            }}
+        dates = {promised_date for ref, promised_date in promises if ref in merchant_sources}
+        if len(dates) == 1:
+            item.promised_at = _as_datetime(dates.pop())
     decision = proof.verification_status
     if decision == VerificationStatus.CLAIMED_PROCESSING:
         status = "awaiting_user_confirmation"

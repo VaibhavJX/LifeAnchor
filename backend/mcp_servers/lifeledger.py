@@ -8,7 +8,7 @@ from decimal import Decimal
 from typing import Annotated, Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
-from sqlalchemy import delete, or_, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.exc import SQLAlchemyError
 
 from backend.db import (
@@ -86,12 +86,22 @@ class MailAuth(EmptyArgs):
     dmarc: MailVerdict | None = None
 
 
+class GmailProvenance(EmptyArgs):
+    message_id: Annotated[str, Field(pattern=r"^[A-Za-z0-9._:-]{1,200}$")]
+    source_mode: Literal["fixture_demo", "live_gmail"]
+    date: Annotated[str, Field(max_length=128)] | None
+    from_address: Annotated[str, Field(max_length=512)] | None = Field(alias="from")
+    sender_domain: Annotated[str, Field(max_length=253)] | None
+    authentication_results: Annotated[str, Field(max_length=4000)] | dict | None
+
+
 class EvidenceData(EmptyArgs):
     evidence_type: Literal["return_accepted", "merchant_refund_claim", "bank_credit_alert", "other"]
     source_mode: Literal["fixture_demo", "live_gmail", "manual"]
     source_ref: SourceRef
     sender_domain: Annotated[str, Field(max_length=255)] | None = None
     authentication_results: MailAuth | None = None
+    gmail_provenance: GmailProvenance | None = None
     order_id: Annotated[str, Field(max_length=160)] | None = None
     amount_minor: MinorAmount | None = None
     currency: Currency | None = None
@@ -193,8 +203,9 @@ class QueueArgs(CaseArgs):
 
 class LogArgs(EmptyArgs):
     case_id: CaseRef | None = None
-    server: Literal["gmail_demo", "gmail_live"]
-    tool: Literal["search_return_email", "check_refund_update", "search_emails", "get_email_details"]
+    server: Literal["gmail_demo", "gmail", "gmail_live"]
+    tool: Literal["search_return_email", "check_refund_update", "search_emails", "get_email_details",
+                  "search_messages", "get_message"]
     status: Literal["ok", "error"]
     request_id: RequestId | None = None
     duration_ms: Annotated[int, Field(ge=0, le=2**31 - 1)] | None = None
@@ -345,6 +356,12 @@ def _record_log(session, tool_name, user_id, case_id=None, status="ok", summary=
 def _append_evidence(session, case, evidence):
     if (evidence["amount_minor"] is None) != (evidence["currency"] is None):
         raise ValueError("Supply amount and currency together")
+    provenance = evidence.get("gmail_provenance")
+    if provenance is not None and (
+        provenance["message_id"] != evidence["source_ref"] or provenance["source_mode"] != evidence["source_mode"]
+        or provenance["sender_domain"] != evidence["sender_domain"]
+    ):
+        raise ValueError("Gmail provenance must match the evidence source")
     row, inserted = append_case_evidence(session, case, evidence)
     if inserted:
         _event(case, "Evidence appended", "A source was recorded for this case.",
@@ -393,7 +410,9 @@ def _fixture_proof(session, case, *, email=None, confirmed=False, rows=None):
             EvidenceItem.source_mode == SourceMode.FIXTURE_DEMO.value,
         )).all()
     mode = SourceMode.FIXTURE_DEMO
-    as_of = now()
+    # Evidence observation timestamps come from PostgreSQL. Use the same clock
+    # for the policy so an application host clock skew cannot flag valid evidence.
+    as_of = session.scalar(select(func.clock_timestamp()))
     evidence = [Evidence(
         EvidenceFacts(EvidenceKind(row.evidence_type), order_id=row.order_id, transaction_ref=row.txn_ref,
                       amount=_stored_money(row.amount_minor, row.currency), currency=row.currency,
@@ -554,7 +573,7 @@ def execute(name, args, user_id):
             log = McpToolLog(
                 user_id=user_id, case_id=item.id if item else None, server_name=args["server"],
                 tool_name=args["tool"], status=args["status"], request_id=args["request_id"],
-                duration_ms=args["duration_ms"], source_mode="fixture_demo" if args["server"] == "gmail_demo" else "live_gmail",
+                duration_ms=args["duration_ms"], source_mode="live_gmail" if args["server"] == "gmail_live" else "fixture_demo",
             )
             session.add(log)
             session.flush()
@@ -745,7 +764,7 @@ def execute(name, args, user_id):
             item.user_confirmed = True
             _record_decision(item, proof.verification_status.value, "user_confirmed_resolved",
                              proof.reasons[0], _matched_ids(proof, evidence_ids), proofgap=proof.to_dict(),
-                             actor_id=str(user_id), confirmed_at=now().isoformat())
+                             actor_id=str(user_id), confirmed_at=session.scalar(select(func.clock_timestamp())).isoformat())
             cancel_case_jobs(session, item)
             _record_log(session, name, user_id, item.id, summary={"verified": True, "status": item.status})
             # Keep the existing MCP response shape for the current UI/tests.

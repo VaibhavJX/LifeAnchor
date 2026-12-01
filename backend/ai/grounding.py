@@ -61,8 +61,12 @@ def reference_mentions(text: str, role: str) -> list[tuple[str, tuple[int, int]]
             value = match["value"].rstrip(".:")
             if value.casefold() in _NOT_REFS:
                 continue
-            if pattern is _REF and re.search(r"\b(?:order|application)[ \t]+$", text[max(0, match.start()-20):match.start()], re.I):
-                continue
+            if pattern is _REF:
+                # A generic "Reference: Order #1042" still labels an order, not a transaction.
+                if value.casefold() in {"order", "application"} or re.search(
+                    r"\b(?:order|application)[ \t]+$", text[max(0, match.start()-20):match.start()], re.I
+                ):
+                    continue
             mentions.append((value, match.span("value")))
     return mentions
 

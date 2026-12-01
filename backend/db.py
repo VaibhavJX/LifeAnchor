@@ -42,7 +42,8 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, rela
 from dotenv import load_dotenv
 
 
-load_dotenv()
+if os.getenv("LIFEANCHOR_MCP_CHILD") != "1":
+    load_dotenv()
 
 
 def utc_now() -> datetime:
@@ -154,6 +155,7 @@ class EvidenceItem(Base):
     source_ref: Mapped[str | None] = mapped_column(String(512))
     sender_domain: Mapped[str | None] = mapped_column(String(255))
     authentication_results: Mapped[dict | None] = mapped_column(JsonDocument)
+    gmail_provenance: Mapped[dict | None] = mapped_column(JsonDocument)
     order_id: Mapped[str | None] = mapped_column(String(160))
     amount_minor: Mapped[int | None] = mapped_column(BigInteger)
     currency: Mapped[str | None] = mapped_column(String(3))

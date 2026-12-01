@@ -41,10 +41,10 @@ class ManualWorkflowTests(unittest.TestCase):
         self.assertEqual(opened["case"]["order_id"], "1042")
         self.assertEqual(opened["case"]["amount_minor"], 249900)
         self.assertEqual(opened["case"]["currency"], "INR")
-        self.assertEqual(opened["verification_status"], "RETURN_ACKNOWLEDGED")
+        self.assertEqual(opened["verification_status"], "RETURN_ACKNOWLEDGED", opened["proofgap"]["reasons"])
         self.assertTrue(opened["simulated"])
         self.assertEqual(opened["integrations"],
-                         {"intent": "fixture", "evidence": "fixture", "explanation": "fixture_template"})
+                         {"intent": "fixture", "evidence": "fixture", "explanation": "member1_template"})
         self.assertEqual(
             [entry["tool"] for entry in reversed(opened["trace"]) if entry["server"] == "gmail_demo"],
             ["search_emails", "get_email_details"],
@@ -59,8 +59,8 @@ class ManualWorkflowTests(unittest.TestCase):
         followup = self.client.post(endpoint + "/evidence/check", headers=self.auth, json={})
         self.assertEqual(followup.status_code, 200, followup.text)
         claimed = followup.json()
-        self.assertEqual(claimed["verification_status"], "CLAIMED_PROCESSING")
-        self.assertIn("Credit receipt is unknown", claimed["explanation"])
+        self.assertEqual(claimed["verification_status"], "CLAIMED_PROCESSING", claimed["proofgap"]["reasons"])
+        self.assertIn("does not establish receipt", claimed["explanation"])
         self.assertTrue(claimed["proofgap"]["case_open"])
         self.assertFalse(claimed["proofgap"]["real_case_can_close"])
         rejected = claimed["proofgap"]["rejected_evidence"]
@@ -75,7 +75,8 @@ class ManualWorkflowTests(unittest.TestCase):
             draft = self.client.post(endpoint + "/approvals", headers=self.auth, json={})
             self.assertEqual(draft.status_code, 201, draft.text)
             self.assertFalse(draft.json()["sent"])
-            self.assertIn("order #1042", draft.json()["draft_text"])
+            self.assertIn("order 1042", draft.json()["draft_text"])
+            self.assertIn("₹2,499.00", draft.json()["draft_text"])
             approval_id = draft.json()["approval_id"]
             response = self.client.post(endpoint + f"/approvals/{approval_id}/decision", headers=self.auth,
                                         json={"decision": decision, "draft_text": "Could you confirm order #1042?"})

@@ -548,7 +548,7 @@ def _narration_config(schema: dict[str, object], instruction: str) -> types.Gene
     })
 
 
-async def explain_proofgap(case: object, gap_result: object) -> str:
+async def explain_proofgap(case: object, gap_result: object, *, use_provider: bool = True) -> str:
     """Explain Member 3's authoritative outcome, falling back without network access.
 
     Gemini may only echo a constrained plan. Final prose is always rendered from
@@ -561,6 +561,8 @@ async def explain_proofgap(case: object, gap_result: object) -> str:
     except NarrationInputError:
         raise AIInputValidationError("Invalid case or ProofGap narrator input.") from None
     fallback = render_explanation(case_facts, gap_facts)
+    if not use_provider:
+        return fallback
     plan = expected_plan(gap_facts)
     config = _narration_config(ProofGapNarrationPlan.model_json_schema(), _NARRATION_PLAN_INSTRUCTION)
     contents = json.dumps(

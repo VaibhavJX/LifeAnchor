@@ -1,9 +1,14 @@
 """Minimal MCP JSON-RPC client; actual tool calls over stdio, fixture Gmail data."""
 import json, os, subprocess, sys
 from pathlib import Path
+from .gmail_contract import is_readonly_gmail_tool
 
 ROOT = Path(__file__).resolve().parents[1]
-SERVERS = {"lifeledger": "lifeledger.py", "gmail_demo": "gmail_demo.py"}
+SERVERS = {"lifeledger": "lifeledger.py", "gmail_demo": "gmail_demo.py", "gmail": "gmail.py"}
+_RUNTIME_ENV_KEYS = {"PATH", "SYSTEMROOT", "COMSPEC", "WINDIR", "TEMP", "TMP", "LANG", "LC_ALL",
+                     "PYTHONUTF8", "PYTHONIOENCODING"}
+_LEDGER_ENV_KEYS = {"DATABASE_URL", "APP_ENV", "DB_POOL_SIZE", "DB_MAX_OVERFLOW",
+                    "DB_POOL_RECYCLE_SECONDS", "DB_CONNECT_TIMEOUT_SECONDS"}
 
 
 class ToolError(Exception):
@@ -14,9 +19,11 @@ class ToolError(Exception):
 def call_mcp(server, name, args=None, *, actor_id=None):
     if server not in SERVERS:
         raise ValueError("Unknown MCP server")
+    if server != "lifeledger" and not is_readonly_gmail_tool(name):
+        raise ToolError(-32602)
     path = ROOT / "backend" / "mcp_servers" / SERVERS[server]
     params = {"name": name, "arguments": args or {}}
-    if server == "lifeledger":
+    if server in {"lifeledger", "gmail"}:
         if actor_id is None:
             raise ToolError(-32001)
         # The API constructs this metadata separately from tool arguments.
@@ -28,14 +35,11 @@ def call_mcp(server, name, args=None, *, actor_id=None):
         {"jsonrpc":"2.0","method":"notifications/initialized","params":{}},
         {"jsonrpc":"2.0","id":2,"method":"tools/call","params":params}
     ]
-    # The MCP server inherits DATABASE_URL. Never replace production storage
-    # with a process-local SQLite file.
-    env=dict(os.environ)
-    for secret_name in ("JWT_SECRET", "INTERNAL_SERVICE_TOKEN"):
-        env.pop(secret_name, None)
-    env["PYTHONPATH"] = os.pathsep.join(
-        value for value in (str(ROOT), env.get("PYTHONPATH", "")) if value
-    )
+    keys = _RUNTIME_ENV_KEYS | (_LEDGER_ENV_KEYS if server == "lifeledger" else set())
+    env = {key: value for key, value in os.environ.items() if key.upper() in keys}
+    env.update(PYTHONPATH=str(ROOT), LIFEANCHOR_MCP_CHILD="1")
+    if server != "lifeledger":
+        env.update(GMAIL_MODE="demo", LIFEANCHOR_GMAIL_MODE="fixture")
     proc=subprocess.run([sys.executable,str(path)],
         input="\n".join(json.dumps(x) for x in commands)+"\n",
         text=True,capture_output=True,timeout=15,env=env)

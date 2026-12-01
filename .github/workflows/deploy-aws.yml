@@ -46,7 +46,8 @@ jobs:
               GmailSecretArn="${{ secrets.GMAIL_SECRET_ARN }}" \
               ElevenLabsSecretArn="${{ secrets.ELEVENLABS_SECRET_ARN }}" \
               N8nWebhookUrl="${{ secrets.N8N_WEBHOOK_URL }}" \
-              N8nSecretArn="${{ secrets.N8N_SECRET_ARN }}"
+              N8nSecretArn="${{ secrets.N8N_SECRET_ARN }}" \
+              GeminiSecretArn="${{ secrets.GEMINI_SECRET_ARN }}"
 
       - name: Login to Amazon ECR
         id: login-ecr
@@ -81,7 +82,8 @@ jobs:
               GmailSecretArn="${{ secrets.GMAIL_SECRET_ARN }}" \
               ElevenLabsSecretArn="${{ secrets.ELEVENLABS_SECRET_ARN }}" \
               N8nWebhookUrl="${{ secrets.N8N_WEBHOOK_URL }}" \
-              N8nSecretArn="${{ secrets.N8N_SECRET_ARN }}"
+              N8nSecretArn="${{ secrets.N8N_SECRET_ARN }}" \
+              GeminiSecretArn="${{ secrets.GEMINI_SECRET_ARN }}"
 
           CLUSTER=$(aws cloudformation describe-stacks --stack-name "$STACK_NAME" \
             --query "Stacks[0].Outputs[?OutputKey=='ClusterName'].OutputValue" --output text)

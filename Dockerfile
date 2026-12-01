@@ -14,6 +14,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY backend ./backend
 COPY frontend ./frontend
 COPY run.py .
+COPY seller_test_bot.py .
 
 RUN mkdir -p /app/data && chown -R appuser:appuser /app
 

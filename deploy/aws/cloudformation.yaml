@@ -53,11 +53,16 @@ Parameters:
     Type: String
     Default: ""
     Description: Optional Secrets Manager ARN containing N8N_API_KEY and N8N_WEBHOOK_SECRET JSON keys.
+  GeminiSecretArn:
+    Type: String
+    Default: ""
+    Description: Optional Secrets Manager ARN containing GEMINI_API_KEY JSON key.
 
 Conditions:
   HasGmailSecret: !Not [!Equals [!Ref GmailSecretArn, ""]]
   HasElevenLabsSecret: !Not [!Equals [!Ref ElevenLabsSecretArn, ""]]
   HasN8nSecret: !Not [!Equals [!Ref N8nSecretArn, ""]]
+  HasGeminiSecret: !Not [!Equals [!Ref GeminiSecretArn, ""]]
   HasCustomRedirectUri: !Not [!Equals [!Ref GmailRedirectUri, ""]]
 
 Resources:
@@ -230,6 +235,16 @@ Resources:
                   Action: secretsmanager:GetSecretValue
                   Resource: !Ref N8nSecretArn
           - !Ref AWS::NoValue
+        - !If
+          - HasGeminiSecret
+          - PolicyName: ReadGeminiSecret
+            PolicyDocument:
+              Version: "2012-10-17"
+              Statement:
+                - Effect: Allow
+                  Action: secretsmanager:GetSecretValue
+                  Resource: !Ref GeminiSecretArn
+          - !Ref AWS::NoValue
 
   TaskRole:
     Type: AWS::IAM::Role
@@ -348,6 +363,11 @@ Resources:
               - HasN8nSecret
               - Name: N8N_WEBHOOK_SECRET
                 ValueFrom: !Sub "${N8nSecretArn}:N8N_WEBHOOK_SECRET::"
+              - !Ref AWS::NoValue
+            - !If
+              - HasGeminiSecret
+              - Name: GEMINI_API_KEY
+                ValueFrom: !Sub "${GeminiSecretArn}:GEMINI_API_KEY::"
               - !Ref AWS::NoValue
           LogConfiguration:
             LogDriver: awslogs

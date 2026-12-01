@@ -66,13 +66,17 @@ def _database_url(database_url: str | None = None) -> str:
     environment = os.getenv("APP_ENV", "development").strip().lower()
     query = dict(parsed.query)
     sslmode = query.get("sslmode", "")
-    is_rds = bool(parsed.host and (parsed.host.endswith(".rds.amazonaws.com") or ".rds." in parsed.host))
+    is_rds = is_rds_host(parsed.host)
     if is_rds and (sslmode != "verify-full" or not query.get("sslrootcert")):
         raise RuntimeError("RDS connections require sslmode=verify-full and sslrootcert in DATABASE_URL")
     if environment in {"production", "prod"} and sslmode not in {"verify-full", "verify-ca", "require"}:
         raise RuntimeError("Production PostgreSQL connections must enable TLS with DATABASE_URL sslmode")
 
     return value
+
+
+def is_rds_host(host: str | None) -> bool:
+    return bool(host and host.lower().rstrip(".").endswith((".rds.amazonaws.com", ".rds.amazonaws.com.cn")))
 
 
 class Base(DeclarativeBase):

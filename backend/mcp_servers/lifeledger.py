@@ -3,6 +3,7 @@
 import json
 import sys
 import uuid
+from dataclasses import replace
 from datetime import date, datetime, time, timezone
 from decimal import Decimal
 from typing import Annotated, Literal
@@ -15,6 +16,7 @@ from backend.db import (
     Case,
     DraftApproval,
     EvidenceItem,
+    FollowupAttempt,
     FollowupJob,
     McpToolLog,
     OwnershipError,
@@ -27,6 +29,7 @@ from backend.db import (
 from backend.followups import (
     ACTIVE_JOB_STATES,
     FINAL_CASE_STATES,
+    GMAIL_CASE_SOURCES,
     begin_completion,
     cancel_case_jobs,
     cancel_job,
@@ -34,6 +37,7 @@ from backend.followups import (
     sync_case_schedule,
 )
 from backend.proofgap.engine import (
+    AuthenticationAuthority,
     CaseExpectation,
     Evidence,
     EvidenceFacts,
@@ -41,6 +45,7 @@ from backend.proofgap.engine import (
     EvidenceSource,
     Money,
     OwnerConfirmation,
+    SenderAuthentication,
     SourceMode,
     VerificationPolicy,
     VerificationStatus,
@@ -59,6 +64,7 @@ _DECISION_STATES = {
     "INSUFFICIENT_EVIDENCE": "insufficient_evidence",
     "DISCREPANCY_FLAGGED": "discrepancy_flagged",
     "REJECTED_MATCH": "rejected_match",
+    "CREDIT_CORROBORATED": "credit_corroborated",
 }
 
 CaseRef = Annotated[str, Field(min_length=1, max_length=40)]
@@ -117,6 +123,12 @@ class FixtureEvidence(EvidenceData):
     promised_date: date | None = None
 
 
+class LiveEvidence(EvidenceData):
+    source_mode: Literal["live_gmail"]
+    gmail_provenance: GmailProvenance
+    promised_date: date | None = None
+
+
 class CreateCaseArgs(EmptyArgs):
     title: Annotated[str, Field(min_length=3, max_length=160)]
     category: Annotated[str, Field(max_length=40)] = "personal"
@@ -133,6 +145,7 @@ class CreateCaseArgs(EmptyArgs):
     next_check_at: AwareDatetime | None = None
     initial_evidence: EvidenceData | None = None
     fixture_evidence: list[FixtureEvidence] | None = Field(default=None, max_length=5)
+    live_evidence: list[LiveEvidence] | None = Field(default=None, max_length=5)
     request_id: RequestId | None = None
 
 
@@ -145,11 +158,17 @@ class ApplyFixtureArgs(CaseArgs):
     request_id: RequestId
 
 
+class ApplyLiveArgs(CaseArgs):
+    evidence: list[LiveEvidence] = Field(max_length=5)
+    request_id: RequestId
+
+
 class FollowupJobArgs(CaseArgs):
     job_id: uuid.UUID
 
 
 class FinishFollowupArgs(ApplyFixtureArgs):
+    evidence: list[FixtureEvidence | LiveEvidence] = Field(max_length=5)
     job_id: uuid.UUID
     attempt_id: uuid.UUID
     extraction: Literal["fixture", "gemini"] = "fixture"
@@ -210,12 +229,16 @@ class LogArgs(EmptyArgs):
     status: Literal["ok", "error"]
     request_id: RequestId | None = None
     duration_ms: Annotated[int, Field(ge=0, le=2**31 - 1)] | None = None
+    source_ref: Annotated[str, Field(pattern=r"^[A-Za-z0-9._:-]{1,128}$")] | None = None
+    returned_count: Annotated[int, Field(ge=0, le=8)] | None = None
 
 
 TOOL_INPUTS = {
     "get_cases": EmptyArgs, "get_case": CaseArgs, "create_life_case": CreateCaseArgs,
+    "get_integration_activity": EmptyArgs,
     "append_evidence": AppendEvidenceArgs, "update_case_state": CaseStateArgs,
-    "apply_fixture_evidence": ApplyFixtureArgs, "verify_fixture_evidence": VerifyFixtureArgs,
+    "apply_fixture_evidence": ApplyFixtureArgs, "apply_live_evidence": ApplyLiveArgs,
+    "verify_fixture_evidence": VerifyFixtureArgs, "verify_live_evidence": VerifyFixtureArgs,
     "record_verification_decision": VerificationArgs, "record_followup_check": FixtureFollowupArgs,
     "prepare_followup_draft": DraftArgs, "review_draft": ReviewArgs,
     "verify_completion": ConfirmArgs, "record_mcp_tool_log": LogArgs,
@@ -267,6 +290,7 @@ def _evidence_dict(row: EvidenceItem) -> dict:
         "sender_domain": row.sender_domain,
         "order_id": row.order_id,
         "amount_minor": row.amount_minor,
+        "amount_decimal": str(_major_amount(row.amount_minor, row.currency)) if row.amount_minor is not None else None,
         "currency": row.currency,
         "txn_ref": row.txn_ref,
         "provenance_key": row.provenance_key,
@@ -299,11 +323,13 @@ def _case_dict(session, item: Case) -> dict:
         "verification_status": item.status,
         "amount": _major_amount(item.amount_minor, item.currency),
         "amount_minor": item.amount_minor,
+        "amount_decimal": str(_major_amount(item.amount_minor, item.currency)) if item.amount_minor is not None else None,
         "currency": item.currency,
         "order_id": item.order_id,
         "merchant": item.merchant,
         "source_ref": item.source_ref,
         "source_type": item.source_type,
+        "simulated": item.source_type in GMAIL_CASE_SOURCES.values(),
         "due_at": item.due_at.isoformat() if item.due_at else None,
         "promised_at": item.promised_at.isoformat() if item.promised_at else None,
         "next_check_at": item.next_check_at.isoformat() if item.next_check_at else None,
@@ -315,7 +341,8 @@ def _case_dict(session, item: Case) -> dict:
 
 def _trace_dict(log: McpToolLog) -> dict:
     return {"at": log.created_at.isoformat(), "server": log.server_name, "tool": log.tool_name,
-            "status": log.status, "fixture": log.source_mode == "fixture_demo", "request_id": log.request_id}
+            "status": log.status, "fixture": log.source_mode == "fixture_demo", "request_id": log.request_id,
+            "duration_ms": log.duration_ms, "summary": log.summary}
 
 
 def _case_detail(session, item: Case) -> dict:
@@ -330,8 +357,13 @@ def _case_detail(session, item: Case) -> dict:
         FollowupJob.case_id == item.id, FollowupJob.user_id == item.user_id,
         FollowupJob.status.in_(ACTIVE_JOB_STATES),
     ).order_by(FollowupJob.next_check_at).limit(1))
+    approvals = session.scalars(select(DraftApproval).where(
+        DraftApproval.case_id == item.id, DraftApproval.user_id == item.user_id,
+    ).order_by(DraftApproval.created_at.desc())).all()
     return {"case": _case_dict(session, item), "proofgap": proof,
-            "trace": [_trace_dict(log) for log in trace], "due_job": _job_dict(job) if job else None}
+            "trace": [_trace_dict(log) for log in trace], "due_job": _job_dict(job) if job else None,
+            "approvals": [{"id": draft.approval_ref, "body": draft.draft_text, "status": draft.status}
+                          for draft in approvals]}
 
 
 def _event(item: Case, label: str, detail: str, **metadata) -> None:
@@ -403,23 +435,41 @@ def _stored_money(amount_minor, currency):
         return None
 
 
-def _fixture_proof(session, case, *, email=None, confirmed=False, rows=None):
+def _refund_proof(session, case, *, email=None, confirmed=False, rows=None):
     aggregate = rows is None
-    if rows is None:
-        rows = session.scalars(select(EvidenceItem).where(
-            EvidenceItem.case_id == case.id, EvidenceItem.user_id == case.user_id,
-            EvidenceItem.source_mode == SourceMode.FIXTURE_DEMO.value,
-        )).all()
-    mode = SourceMode.FIXTURE_DEMO
+    selected_ids = {row.source_ref for row in rows} if rows is not None else None
+    mode = (SourceMode.LIVE_GMAIL if case.source_type == GMAIL_CASE_SOURCES["live"]
+            else SourceMode.FIXTURE_DEMO)
+    fixture = mode is SourceMode.FIXTURE_DEMO
+    # Both mailbox options in this release contain synthetic test data.
+    synthetic = True
+    rows = session.scalars(select(EvidenceItem).where(
+        EvidenceItem.case_id == case.id, EvidenceItem.user_id == case.user_id,
+        EvidenceItem.source_mode == mode.value,
+    )).all()
     # Evidence observation timestamps come from PostgreSQL. Use the same clock
     # for the policy so an application host clock skew cannot flag valid evidence.
     as_of = session.scalar(select(func.clock_timestamp()))
-    evidence = [Evidence(
-        EvidenceFacts(EvidenceKind(row.evidence_type), order_id=row.order_id, transaction_ref=row.txn_ref,
-                      amount=_stored_money(row.amount_minor, row.currency), currency=row.currency,
-                      event_date=row.event_at.date() if row.event_at else None),
-        EvidenceSource(row.source_ref, mode, observed_at=row.created_at),
-    ) for row in rows]
+    evidence = []
+    for row in rows:
+        demo_bank = (fixture and row.source_ref == "mail-credit-matching"
+                     and row.sender_domain == "bank.example.com")
+        prov = row.gmail_provenance or {}
+        try:
+            received_at = _as_datetime(prov.get("date"))
+        except ValueError:
+            received_at = None
+        # The bank fixture represents a known synthetic source. Live Gmail headers
+        # are observations, and do not establish authority to corroborate money.
+        auth = SenderAuthentication(AuthenticationAuthority.FIXTURE, row.sender_domain, True, True) if demo_bank else None
+        evidence.append(Evidence(
+            EvidenceFacts(EvidenceKind(row.evidence_type), order_id=row.order_id, transaction_ref=row.txn_ref,
+                          amount=_stored_money(row.amount_minor, row.currency), currency=row.currency,
+                          event_date=row.event_at.date() if row.event_at else None),
+            EvidenceSource(row.source_ref, mode, synthetic=synthetic, sender_domain=row.sender_domain,
+                           authentication=auth, received_at=received_at if demo_bank or not fixture else None,
+                           observed_at=row.created_at),
+        ))
     if email is not None:
         evidence.append(Evidence(
             EvidenceFacts(EvidenceKind.MERCHANT_REFUND_CLAIM, order_id=email["order_id"],
@@ -428,6 +478,16 @@ def _fixture_proof(session, case, *, email=None, confirmed=False, rows=None):
         ))
     expectation = CaseExpectation(case.case_ref, str(case.user_id), case.order_id,
                                   _stored_money(case.amount_minor, case.currency))
+    policy = VerificationPolicy(mode, as_of, bank_domains=("bank.example.com",) if fixture else (), synthetic=synthetic)
+    if any(item.facts.kind is EvidenceKind.BANK_CREDIT_ALERT for item in evidence):
+        merchant = verify_refund(expectation, (item for item in evidence if item.facts.kind is not EvidenceKind.BANK_CREDIT_ALERT), policy)
+        claimed = {finding.source.source_ref for finding in merchant.matched_evidence
+                   if finding.status == VerificationStatus.CLAIMED_PROCESSING and finding.source}
+        issued = [row for row in rows if row.source_ref in claimed]
+        refs = {row.txn_ref for row in issued if row.txn_ref}
+        dates = [row.event_at.date() for row in issued if row.event_at and row.txn_ref in refs]
+        if len(refs) == 1 and dates:
+            expectation = replace(expectation, transaction_ref=refs.pop(), refund_not_before=min(dates))
     confirmed_at = as_of if confirmed else None
     if aggregate and confirmed_at is None and case.user_confirmed:
         timestamp = next((entry["confirmed_at"] for entry in reversed(case.timeline)
@@ -435,7 +495,8 @@ def _fixture_proof(session, case, *, email=None, confirmed=False, rows=None):
         confirmed_at = _as_datetime(timestamp)
     confirmation = (OwnerConfirmation(case.case_ref, str(case.user_id), confirmed_at, authenticated=True, confirmed=True)
                     if confirmed_at else None)
-    result = verify_refund(expectation, evidence, VerificationPolicy(mode, as_of), confirmation)
+    selected = evidence if selected_ids is None else [item for item in evidence if item.source.source_ref in selected_ids]
+    result = verify_refund(expectation, selected, policy, confirmation)
     return result, {row.source_ref: row.id for row in rows}
 
 
@@ -449,8 +510,12 @@ def _require_fixture_case(item):
         raise ConflictError()
 
 
-def _evaluate_fixture_evidence(session, item, evidence, request_id, *, skip_unchanged=False):
-    _require_fixture_case(item)
+def _evaluate_mail_evidence(session, item, evidence, request_id, *, mode, skip_unchanged=True):
+    source = GMAIL_CASE_SOURCES["demo" if mode == "fixture_demo" else "live"]
+    if item.source_type != source or any(row["source_mode"] != mode for row in evidence):
+        raise ConflictError()
+    if item.status in FINAL_CASE_STATES:
+        return item.status.upper()
     promises = []
     for row in evidence:
         fields = dict(row)
@@ -461,7 +526,7 @@ def _evaluate_fixture_evidence(session, item, evidence, request_id, *, skip_unch
                 and all(fields[name] == getattr(saved, name)
                         for name in ("order_id", "evidence_type", "amount_minor", "currency", "txn_ref"))):
             promises.append((saved.source_ref, promised_date))
-    proof, evidence_ids = _fixture_proof(session, item)
+    proof, evidence_ids = _refund_proof(session, item)
     if promises:
         merchant_sources = {finding.source.source_ref for finding in proof.matched_evidence
                             if finding.source and finding.kind in {
@@ -489,8 +554,10 @@ def _evaluate_fixture_evidence(session, item, evidence, request_id, *, skip_unch
     return decision.value
 
 
-def _apply_fixture_evidence(session, item, evidence, request_id):
-    _evaluate_fixture_evidence(session, item, evidence, request_id)
+def _apply_mail_evidence(session, item, evidence, request_id, *, mode):
+    _evaluate_mail_evidence(session, item, evidence, request_id, mode=mode)
+    if item.status in FINAL_CASE_STATES:
+        cancel_case_jobs(session, item)
     session.flush()
     return _case_detail(session, item)
 
@@ -502,6 +569,16 @@ def execute(name, args, user_id):
         user = session.get(User, user_id)
         if user is None or not user.is_active:
             raise OwnershipError(401)
+
+        if name == "get_integration_activity":
+            gmail = session.scalar(select(McpToolLog.status).where(
+                McpToolLog.user_id == user_id, McpToolLog.server_name == "gmail_live",
+            ).order_by(McpToolLog.created_at.desc()).limit(1))
+            scheduled = session.scalar(select(FollowupAttempt.id).join(
+                FollowupJob, FollowupJob.id == FollowupAttempt.job_id,
+            ).where(FollowupJob.user_id == user_id).limit(1))
+            _record_log(session, name, user_id)
+            return {"gmail_last_status": gmail, "scheduled_attempt_observed": scheduled is not None}
 
         if name == "get_cases":
             cases = session.scalars(
@@ -568,10 +645,11 @@ def execute(name, args, user_id):
             if args["initial_evidence"] is not None:
                 _append_evidence(session, item, args["initial_evidence"])
             _record_log(session, name, user_id, item.id, summary={"case_ref": item.case_ref})
-            if args["fixture_evidence"] is not None:
-                if args["request_id"] is None:
-                    raise ValueError("Fixture evaluation requires a request ID")
-                return _apply_fixture_evidence(session, item, args["fixture_evidence"], args["request_id"])
+            for field, mode in (("fixture_evidence", "fixture_demo"), ("live_evidence", "live_gmail")):
+                if args[field] is not None:
+                    if args["request_id"] is None or args["fixture_evidence"] is not None and args["live_evidence"] is not None:
+                        raise ValueError("Mail evidence requires one source mode and a request ID")
+                    return _apply_mail_evidence(session, item, args[field], args["request_id"], mode=mode)
             return {"case_id": item.case_ref, "status": item.status}
 
         if name == "reset_demo":
@@ -591,6 +669,7 @@ def execute(name, args, user_id):
                 user_id=user_id, case_id=item.id if item else None, server_name=args["server"],
                 tool_name=args["tool"], status=args["status"], request_id=args["request_id"],
                 duration_ms=args["duration_ms"], source_mode="live_gmail" if args["server"] == "gmail_live" else "fixture_demo",
+                summary={key: args[key] for key in ("source_ref", "returned_count") if args[key] is not None},
             )
             session.add(log)
             session.flush()
@@ -600,35 +679,39 @@ def execute(name, args, user_id):
             _record_log(session, name, user_id, item.id)
             return _case_detail(session, item)
 
-        if name == "apply_fixture_evidence":
-            _record_log(session, name, user_id, item.id, source_mode="fixture_demo")
-            return _apply_fixture_evidence(session, item, args["evidence"], args["request_id"])
+        if name in {"apply_fixture_evidence", "apply_live_evidence"}:
+            mode = "fixture_demo" if name == "apply_fixture_evidence" else "live_gmail"
+            _record_log(session, name, user_id, item.id, source_mode=mode)
+            return _apply_mail_evidence(session, item, args["evidence"], args["request_id"], mode=mode)
 
         if name == "finish_followup_attempt":
             lease = begin_completion(session, item, args["job_id"], args["attempt_id"])
             if lease is None:
                 _record_log(session, name, user_id, item.id, summary={"status": "lease_inactive"})
                 return {"status": "lease_inactive"}
-            decision = _evaluate_fixture_evidence(session, item, args["evidence"], args["request_id"],
-                                                  skip_unchanged=True)
+            mode = "live_gmail" if item.source_type == GMAIL_CASE_SOURCES["live"] else "fixture_demo"
+            decision = _evaluate_mail_evidence(session, item, args["evidence"], args["request_id"], mode=mode)
             complete_claim(session, item, *lease)
+            if item.status in FINAL_CASE_STATES:
+                cancel_case_jobs(session, item)
             _record_log(session, name, user_id, item.id,
-                        summary={"decision": decision, "extraction": args["extraction"]}, source_mode="fixture_demo")
+                        summary={"decision": decision, "extraction": args["extraction"]}, source_mode=mode)
             return {"status": "succeeded"}
 
-        if name == "verify_fixture_evidence":
+        if name in {"verify_fixture_evidence", "verify_live_evidence"}:
             rows = _decision_evidence(session, item, [args["evidence_id"]])
-            _require_fixture_case(item)
-            if rows[0].source_mode != SourceMode.FIXTURE_DEMO.value:
+            demo = name == "verify_fixture_evidence"
+            mode = "fixture_demo" if demo else "live_gmail"
+            if item.source_type != GMAIL_CASE_SOURCES["demo" if demo else "live"] or rows[0].source_mode != mode:
                 raise ConflictError()
-            proof, _ = _fixture_proof(session, item, rows=rows)
+            proof, _ = _refund_proof(session, item, rows=rows)
             _event(item, "Evidence rechecked", proof.residual_uncertainty, kind="evidence_verification",
                    evidence_id=str(args["evidence_id"]), decision=proof.verification_status.value,
                    reason_codes=proof.reasons)
             _record_log(session, name, user_id, item.id, summary={"decision": proof.verification_status.value},
-                        source_mode="fixture_demo")
+                        source_mode=mode)
             return {"decision": proof.verification_status.value, "case_status": item.status,
-                    "reason_codes": proof.reasons, "simulated": True}
+                    "reason_codes": proof.reasons, "simulated": proof.simulated}
 
         if name == "append_evidence":
             row, inserted = _append_evidence(session, item, args["evidence"])
@@ -696,7 +779,7 @@ def execute(name, args, user_id):
         if name == "record_followup_check":
             _require_fixture_case(item)
             email = args["email"]
-            proof, evidence_ids = _fixture_proof(session, item, email=email)
+            proof, evidence_ids = _refund_proof(session, item, email=email)
             if email is not None and any(
                 finding.status == VerificationStatus.CLAIMED_PROCESSING and finding.source
                 and finding.source.source_ref == email["id"] for finding in proof.matched_evidence
@@ -770,10 +853,14 @@ def execute(name, args, user_id):
             return {"status": approval.status, "sent": False}
 
         if name == "verify_completion":
-            if item.source_type != "Gmail fixture":
+            if item.source_type not in GMAIL_CASE_SOURCES.values():
                 _record_log(session, name, user_id, item.id, summary={"verified": False})
                 return {"status": item.status, "verified": False, "reason": "No eligible receipt evidence"}
-            proof, evidence_ids = _fixture_proof(session, item, confirmed=args["user_confirmed"])
+            if item.status in FINAL_CASE_STATES:
+                verified = item.status == "user_confirmed_resolved" and item.user_confirmed
+                _record_log(session, name, user_id, item.id, summary={"verified": verified, "status": item.status})
+                return {"status": "resolved" if verified else item.status, "verified": verified}
+            proof, evidence_ids = _refund_proof(session, item, confirmed=args["user_confirmed"])
             if proof.verification_status != VerificationStatus.USER_CONFIRMED_RESOLVED:
                 _record_log(session, name, user_id, item.id, summary={"verified": False})
                 return {"status": item.status, "verified": False, "reason": proof.residual_uncertainty,

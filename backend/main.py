@@ -17,8 +17,10 @@ from fastapi import Depends, FastAPI, Header, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, StringConstraints, ValidationError
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.engine import make_url
 from starlette.exceptions import HTTPException
 from starlette.concurrency import run_in_threadpool
 
@@ -40,10 +42,11 @@ from .ai.gemini_client import (
     get_email_provenance,
 )
 from .ai.schemas import EmailEvidenceExtraction, FollowupDraftOutput, UserIntentExtraction
-from .db import health_check, utc_now
-from .followups import claim_due, claim_is_active, run_result, settle_failure, start_run
+from .db import health_check, is_rds_host, utc_now
+from .followups import FINAL_CASE_STATES, GMAIL_CASE_SOURCES, claim_due, claim_is_active, run_result, settle_failure, start_run
 from .gmail_contract import adapt_gmail_result_for_gemini, to_gemini_email_envelope, to_gemini_source_mode
 from .mcp_bridge import ToolError, call_mcp
+from .mcp_servers.gmail_live import has_live_gmail_config
 from .proofgap.engine import MoneyFormatError, normalize_money
 from .services.aws_storage import CaseStorage, StorageError
 from .services.elevenlabs_service import SpeechError, VoiceSettings, synthesize_narration
@@ -51,9 +54,23 @@ from .workflow_fixtures import fixture_evidence, fixture_explanation, fixture_in
 
 ROOT = Path(__file__).resolve().parents[1]
 logger = logging.getLogger(__name__)
-app = FastAPI(title="LifeAnchor — MCP Follow-through Prototype", version="0.1")
+app = FastAPI(title="LifeAnchor", version="1.0")
 app.include_router(auth_router)
 MANUAL_WORKFLOW_TIMEOUT = 115
+_provider_observations = {}
+
+
+def _observe(service, succeeded):
+    _provider_observations[service] = (succeeded, monotonic())
+
+
+def _provider_status(service, configured):
+    if not configured:
+        return "unconfigured"
+    observation = _provider_observations.get(service)
+    if observation is None or monotonic() - observation[1] > 600:
+        return "pending"
+    return "connected" if observation[0] else "degraded"
 
 
 @asynccontextmanager
@@ -102,6 +119,7 @@ async def request_context(request: Request, call_next):
         response = _error(request, 500, "internal_error", "The request could not be completed.")
     if request.url.path.startswith("/api/"):
         response.headers["Cache-Control"] = "no-store"
+    response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Request-ID"] = request.state.request_id
     return response
 
@@ -160,11 +178,14 @@ def _archive_case(user_id, case_id, *, detail=None):
         if detail is None:
             detail = _mcp("lifeledger", "get_case", user_id, {"case_id": case_id})
         case = detail["case"]
-        CaseStorage.open(user_id, case["id"]).archive_evidence_snapshot(case)
+        digest = CaseStorage.open(user_id, case["id"]).archive_evidence_snapshot(case)
+        if digest:
+            _observe("s3", True)
     except (ApiError, StorageError):
         # Verification is already committed. An owned provenance request can
         # reconstruct the snapshot from PostgreSQL when storage is available.
         logger.warning("Evidence archive unavailable for case %s", case_id)
+        _observe("s3", False)
 
 
 def _require_demo_mail(user_id):
@@ -175,11 +196,27 @@ def _require_demo_mail(user_id):
         raise ApiError(503, "gmail_unavailable", "Live Gmail is unavailable.")
 
 
+def _mail_mode(user_id):
+    mode = os.getenv("GMAIL_MODE", "demo")
+    if mode == "demo":
+        return mode
+    if mode == "live":
+        if str(user_id) != os.getenv("GMAIL_MAILBOX_OWNER_ID"):
+            raise ApiError(403, "forbidden", "Access to this mailbox is forbidden.")
+        if has_live_gmail_config() and _evidence_mode() == "gemini":
+            return mode
+    raise ApiError(503, "gmail_unavailable", "The Gmail integration is unavailable.")
+
+
 def _fixture_mail(request, user_id, tool, args, *, case_id=None, server="gmail_demo"):
-    _require_demo_mail(user_id)
+    if server == "gmail_live":
+        if _mail_mode(user_id) != "live":
+            raise ApiError(503, "gmail_unavailable", "Live Gmail is unavailable.")
+    else:
+        _require_demo_mail(user_id)
     start = monotonic()
     log_args = {"server": server, "tool": tool, "case_id": case_id,
-                "request_id": request.state.request_id}
+                "request_id": request.state.request_id, "source_ref": args.get("message_id")}
     try:
         result = _mcp(server, tool, user_id, args)
     except ApiError:
@@ -190,8 +227,10 @@ def _fixture_mail(request, user_id, tool, args, *, case_id=None, server="gmail_d
         except ApiError:
             logger.warning("MCP log unavailable for request %s", request.state.request_id)
         raise
+    messages = result.get("messages") if isinstance(result, dict) else None
     _mcp("lifeledger", "record_mcp_tool_log", user_id, {
         **log_args, "status": "ok", "duration_ms": int((monotonic() - start) * 1000),
+        "returned_count": len(messages) if isinstance(messages, list) and len(messages) <= 8 else None,
     })
     return result
 
@@ -268,10 +307,53 @@ def health():
 
 @app.get("/api/state")
 def state(user_id: CurrentUser):
-    demo = os.getenv("GMAIL_MODE", "demo") == "demo"
+    try:
+        mail_mode = _mail_mode(user_id)
+    except ApiError:
+        mail_mode = "unavailable"
+    mode = {"demo": ("fixture", "fixture_demo"), "live": ("live", "live_gmail"),
+            "unavailable": ("unavailable", None)}[mail_mode]
     return {**_mcp("lifeledger", "get_cases", user_id),
-            "gmail_mode": "fixture" if demo else "unavailable", "source_mode": "fixture_demo" if demo else None,
+            "gmail_mode": mode[0], "source_mode": mode[1],
             "mcp_mode": "JSON-RPC over stdio"}
+
+
+@app.get("/api/integrations/status")
+def integration_status(user_id: CurrentUser):
+    try:
+        activity = _mcp("lifeledger", "get_integration_activity", user_id)
+    except ApiError:
+        activity = None
+    try:
+        host = make_url(os.getenv("DATABASE_URL", "")).host
+    except (ValueError, SQLAlchemyError):
+        host = None
+    rds = is_rds_host(host)
+    database_ok = health_check()["ok"]
+    mode = os.getenv("GMAIL_MODE", "demo")
+    if mode == "demo":
+        gmail = "demo"
+    elif mode != "live" or not has_live_gmail_config():
+        gmail = "unconfigured"
+    elif str(user_id) != os.getenv("GMAIL_MAILBOX_OWNER_ID"):
+        gmail = "restricted"
+    else:
+        last = (activity or {}).get("gmail_last_status")
+        gmail = {"ok": "connected", "error": "degraded"}.get(last, "pending")
+    gemini_configured = all(os.getenv(key) for key in ("GEMINI_API_KEY", "GEMINI_MODEL"))
+    voice_configured = all(os.getenv(key) for key in ("ELEVENLABS_API_KEY", "ELEVENLABS_VOICE_ID"))
+    scheduler_configured = len(os.getenv("INTERNAL_SERVICE_TOKEN", "").encode()) >= 32
+    scheduled = bool((activity or {}).get("scheduled_attempt_observed"))
+    return {"services": {
+        "gemini": ("demo" if all(os.getenv(key, "fixture") == "fixture"
+                                 for key in ("LIFEANCHOR_INTENT_MODE", "LIFEANCHOR_EVIDENCE_MODE"))
+                   else _provider_status("gemini", gemini_configured)),
+        "gmail": gmail, "lifeledger": "connected" if activity is not None else "degraded",
+        "database": "connected" if database_ok else "degraded",
+        "s3": _provider_status("s3", bool(os.getenv("S3_BUCKET"))),
+        "n8n": ("connected" if scheduled else "pending") if scheduler_configured else "unconfigured",
+        "elevenlabs": _provider_status("elevenlabs", voice_configured),
+    }, "database_target": "aws_rds" if rds else "postgresql"}
 
 
 @app.get("/api/cases")
@@ -296,7 +378,9 @@ def case_provenance(case_id: str, user_id: CurrentUser, _item: StrictRequest | N
             raise ApiError(404, "provenance_missing", "This case has no evidence or verification snapshot.")
         download = storage.provenance_url(digest)
     except StorageError:
+        _observe("s3", False)
         raise ApiError(503, "storage_unavailable", "Evidence storage is unavailable.") from None
+    _observe("s3", True)
     return {"provenance_url": download.url, "sha256": digest, "expires_in": download.expires_in}
 
 
@@ -304,7 +388,7 @@ def case_provenance(case_id: str, user_id: CurrentUser, _item: StrictRequest | N
 def explain_audio(case_id: str, user_id: CurrentUser, _item: StrictRequest | None = None):
     detail = _mcp("lifeledger", "get_case", user_id, {"case_id": case_id})
     case, proof = detail["case"], detail["proofgap"]
-    simulated = case["source_type"] == "Gmail fixture" or bool(proof and proof.get("simulated"))
+    simulated = case["source_type"] in GMAIL_CASE_SOURCES.values() or bool(proof and proof.get("simulated"))
     status = proof.get("verification_status") if proof else None
     response = {"audio_available": False, "verification_status": status, "simulated": simulated}
     if proof is None:
@@ -324,10 +408,17 @@ def explain_audio(case_id: str, user_id: CurrentUser, _item: StrictRequest | Non
         storage = CaseStorage.open(user_id, case["id"])
         narration_hash = voice.narration_hash(text)
         download = storage.cached_audio(narration_hash)
+        _observe("s3", True)
         cached = download is not None
         if not cached:
-            download = storage.upload_audio_and_sign(narration_hash, synthesize_narration(text, voice))
-    except (SpeechError, StorageError):
+            audio = synthesize_narration(text, voice)
+            _observe("elevenlabs", True)
+            download = storage.upload_audio_and_sign(narration_hash, audio)
+    except (SpeechError, StorageError) as exc:
+        if isinstance(exc, SpeechError):
+            _observe("elevenlabs", False)
+        else:
+            _observe("s3", False)
         return {**response, "text": text, "error_code": "audio_unavailable"}
     return {**response, "audio_available": True, "audio_url": download.url, "text": text,
             "expires_in": download.expires_in, "cached": cached}
@@ -338,13 +429,13 @@ async def create_case(request: Request, item: NewCase | NaturalCase, user_id: Cu
     async with _manual_workflow() as budget:
         if isinstance(item, NewCase):
             return await run_in_threadpool(_mcp, "lifeledger", "create_life_case", user_id, item.model_dump())
+        mode = _mail_mode(user_id)
         existing = None
         if item.case_id:
             existing = await run_in_threadpool(_mcp, "lifeledger", "get_case", user_id, {"case_id": item.case_id})
-            _require_fixture_case(existing["case"])
-        _require_demo_mail(user_id)
+            _require_case_mail_mode(existing["case"], mode)
         intent, intent_source = await _extract_intent(item.prompt)
-        return await _track_request(request, item, user_id, intent, intent_source, existing, budget)
+        return await _track_request(request, item, user_id, intent, intent_source, existing, budget, mode)
 
 
 async def _extract_intent(prompt: str):
@@ -354,20 +445,25 @@ async def _extract_intent(prompt: str):
     if mode != "gemini":
         raise ApiError(503, "intent_unavailable", "The intent provider is unavailable.")
     try:
-        return UserIntentExtraction.model_validate(await extract_user_intent(prompt)), "gemini"
+        extraction = UserIntentExtraction.model_validate(await extract_user_intent(prompt))
+        _observe("gemini", True)
+        return extraction, "gemini"
     except AIInputValidationError:
         raise ApiError(422, "invalid_prompt", "Enter a valid responsibility request.") from None
     except (AIOutputValidationError, ValidationError):
+        _observe("gemini", False)
         raise ApiError(502, "intent_invalid_output", "The intent provider returned an invalid result.") from None
     except AITimeoutError:
+        _observe("gemini", False)
         raise ApiError(504, "intent_timeout", "Intent extraction timed out. Try again.") from None
     except AIError:
+        _observe("gemini", False)
         raise ApiError(503, "intent_unavailable", "The intent provider is unavailable.") from None
 
 
-def _require_fixture_case(case):
-    if case["source_type"] != "Gmail fixture":
-        raise ApiError(409, "source_mode_conflict", "The fixture inbox is available only for synthetic cases.")
+def _require_case_mail_mode(case, mode):
+    if case["source_type"] != GMAIL_CASE_SOURCES[mode]:
+        raise ApiError(409, "source_mode_conflict", "The mailbox mode does not match the saved case.")
 
 
 def _order(raw):
@@ -381,16 +477,24 @@ async def _evidence_row(envelope, extraction):
     except AIInputValidationError:
         raise ApiError(502, "gmail_invalid_output", "The Gmail message provenance is invalid.") from None
     try:
-        claim = (EmailEvidenceExtraction.model_validate(await extract_email_evidence(envelope))
-                 if extraction == "gemini" else fixture_evidence(provenance.message_id))
+        if extraction == "gemini":
+            claim = EmailEvidenceExtraction.model_validate(await extract_email_evidence(envelope))
+            _observe("gemini", True)
+        else:
+            claim = fixture_evidence(provenance.message_id)
         money = normalize_money(claim.amount, claim.currency) if claim.amount is not None and claim.currency else None
     except (AIInputValidationError, AIOutputValidationError, ValidationError, KeyError, MoneyFormatError):
+        if extraction == "gemini":
+            _observe("gemini", False)
         raise ApiError(502, "evidence_invalid_output", "The evidence did not match the extraction contract.") from None
     except AITimeoutError:
+        _observe("gemini", False)
         raise ApiError(504, "evidence_timeout", "Evidence extraction timed out.") from None
     except (AIAuthenticationError, AIConfigurationError, AIModelUnavailableError):
+        _observe("gemini", False)
         raise ApiError(503, "evidence_configuration", "The evidence provider is unavailable.") from None
     except AIError:
+        _observe("gemini", False)
         raise ApiError(503, "evidence_unavailable", "The evidence provider is unavailable.") from None
     kind = {
         "merchant_refund_issued": "merchant_refund_claim",
@@ -414,10 +518,10 @@ def _evidence_mode():
     return mode
 
 
-def _demo_result(result):
-    if (not isinstance(result, dict) or result.get("simulated") is not True
-            or to_gemini_source_mode(result.get("source_mode"), simulated=result["simulated"]) != "fixture_demo"):
-        raise ValueError("Fixture source required")
+def _mail_result(result, mode):
+    if (not isinstance(result, dict) or result.get("simulated") is not (mode == "fixture_demo")
+            or to_gemini_source_mode(result.get("source_mode"), simulated=result["simulated"]) != mode):
+        raise ValueError("Mailbox source mismatch")
     return result
 
 
@@ -425,9 +529,13 @@ async def _collect_evidence(request, user_id, order, *, followup, case_id=None, 
                             extraction="fixture", server="gmail_demo", saved_refs=()):
     if not order or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._#/-]{0,127}", order):
         return []
-    canonical = server == "gmail"
+    live = server == "gmail_live"
+    mode = "live_gmail" if live else "fixture_demo"
+    canonical = server != "gmail_demo"
     search, read = ("search_messages", "get_message") if canonical else ("search_emails", "get_email_details")
-    if canonical:
+    if live:
+        query = f'"{order}"'
+    elif canonical:
         query = f"order #{order}" + ("" if followup else " return accepted")
     else:
         purpose = "refund followup" if followup else "return accepted"
@@ -437,10 +545,10 @@ async def _collect_evidence(request, user_id, order, *, followup, case_id=None, 
     found = await run_in_threadpool(_fixture_mail, request, user_id, search,
                                     {"query": query, "max_results": 5}, case_id=case_id, server=server)
     try:
-        messages = _demo_result(found).get("messages")
+        messages = _mail_result(found, mode).get("messages")
         if not isinstance(messages, list) or len(messages) > 5 or not all(isinstance(hit, dict) for hit in messages):
             raise ValueError("Invalid search results")
-        if canonical and followup and not query_hint:
+        if canonical and not live and followup and not query_hint:
             # Continue the saved return conversation. A supplied hint searches
             # the rest of the anchored demo corpus, including partial refunds.
             thread_id = next((hit.get("thread_id") for hit in messages if hit.get("message_id") in saved_refs
@@ -457,14 +565,14 @@ async def _collect_evidence(request, user_id, order, *, followup, case_id=None, 
         detail = await run_in_threadpool(_fixture_mail, request, user_id, read,
                                          {"message_id": ref}, case_id=case_id, server=server)
         try:
-            _demo_result(detail)
+            _mail_result(detail, mode)
             if canonical:
                 if detail.get("found") is not True or not isinstance(detail.get("message"), dict):
                     raise ValueError("Message missing")
                 envelope = adapt_gmail_result_for_gemini(detail)["message"]
             else:
                 envelope = to_gemini_email_envelope(detail)
-            if envelope["message_id"] != ref or envelope["source_mode"] != "fixture_demo":
+            if envelope["message_id"] != ref or envelope["source_mode"] != mode:
                 raise ValueError("Source mismatch")
         except (ValueError, TypeError):
             raise ApiError(502, "gmail_invalid_output", "The Gmail tool returned invalid message details.") from None
@@ -486,9 +594,9 @@ def _collect_fixture_evidence(request, user_id, order, **options):
     return asyncio.run(_collect_evidence(request, user_id, order, **options))
 
 
-async def _manual_evidence(request, user_id, order, *, case=None, case_id=None, query_hint=None, extraction):
+async def _manual_evidence(request, user_id, order, *, case=None, case_id=None, query_hint=None, extraction, mode):
     refs = {row["source_ref"] for row in case["evidence"] if row["type"] == "return_accepted"} if case else ()
-    server = "gmail" if extraction == "gemini" else "gmail_demo"
+    server = "gmail_live" if mode == "live" else ("gmail" if extraction == "gemini" else "gmail_demo")
     return await _collect_evidence(request, user_id, order, followup=case is not None, case_id=case_id,
                                    query_hint=query_hint, extraction=extraction, server=server, saved_refs=refs)
 
@@ -498,13 +606,15 @@ def _workflow_response(detail, *, intent_source=None):
     case = detail["case"]
     if proof and "observation_time_conflict" in proof["reasons"]:
         logger.warning("ProofGap clock discrepancy for %s: %s", case["id"], proof["reasons"])
-    simulated = case["source_type"] == "Gmail fixture" or bool(proof and proof["simulated"])
+    simulated = case["source_type"] in GMAIL_CASE_SOURCES.values() or bool(proof and proof["simulated"])
+    source_modes = {GMAIL_CASE_SOURCES["demo"]: "fixture_demo", GMAIL_CASE_SOURCES["live"]: "live_gmail"}
     return {
         **detail, "case_id": case["id"], "status": case["status"],
         "case_status": case["status"], "verification_status": proof["verification_status"] if proof else None,
         "decision": proof["verification_status"] if proof else None, "missing": proof["missing_proof"] if proof else [],
         "evidence": case["evidence"], "timeline": case["timeline"],
-        "source_mode": "fixture_demo" if simulated else None, "simulated": simulated,
+        "source_mode": source_modes.get(case["source_type"]),
+        "simulated": simulated,
         "explanation": fixture_explanation(proof),
         "integrations": {"intent": intent_source, "evidence": "fixture" if proof else None,
                          "explanation": "fixture_template" if proof else None},
@@ -533,15 +643,16 @@ async def _manual_response(detail, budget, *, intent_source=None, evidence_sourc
     return response
 
 
-async def _apply_fixture_check(request, user_id, case_id, evidence):
-    detail = await run_in_threadpool(_mcp, "lifeledger", "apply_fixture_evidence", user_id, {
+async def _apply_mail_check(request, user_id, case_id, evidence, mode):
+    tool = "apply_live_evidence" if mode == "live" else "apply_fixture_evidence"
+    detail = await run_in_threadpool(_mcp, "lifeledger", tool, user_id, {
         "case_id": case_id, "evidence": evidence, "request_id": request.state.request_id,
     })
     await run_in_threadpool(_archive_case, user_id, case_id, detail=detail)
     return detail
 
 
-async def _track_request(request, item, user_id, intent, intent_source, existing, budget):
+async def _track_request(request, item, user_id, intent, intent_source, existing, budget, mode):
     category = intent.responsibility_type if intent.responsibility_type in {"refund", "application"} else "personal"
     order = _order(intent.order_id)
     money = prompt_money(item.prompt, intent.expected_amount) if intent.expected_amount is not None else None
@@ -553,18 +664,21 @@ async def _track_request(request, item, user_id, intent, intent_source, existing
                 and (money.minor_units, money.currency) != (case["amount_minor"], case["currency"])):
             raise ApiError(409, "case_intent_conflict", "The request conflicts with the saved refund amount.")
         order, category = case["order_id"], case["category"]
+        if case["verification_status"] in FINAL_CASE_STATES:
+            return await _manual_response(existing, budget, intent_source=intent_source)
     extraction = _evidence_mode()
     evidence = await _manual_evidence(request, user_id, order, case=existing["case"] if existing else None,
-                                      case_id=item.case_id, extraction=extraction) if category == "refund" else []
+                                      case_id=item.case_id, extraction=extraction, mode=mode) if category == "refund" else []
     if existing:
-        detail = await _apply_fixture_check(request, user_id, item.case_id, evidence)
+        detail = await _apply_mail_check(request, user_id, item.case_id, evidence, mode)
     else:
+        field = "live_evidence" if mode == "live" else "fixture_evidence"
         detail = await run_in_threadpool(_mcp, "lifeledger", "create_life_case", user_id, {
             "title": item.prompt[:160], "category": category, "order_id": order,
             "amount_minor": money.minor_units if money else None, "currency": money.currency if money else None,
             "due_at": intent.deadline.isoformat() if intent.deadline else None,
-            "source_type": "Gmail fixture", "source_ref": "user",
-            "fixture_evidence": evidence, "request_id": request.state.request_id,
+            "source_type": GMAIL_CASE_SOURCES[mode], "source_ref": "user",
+            field: evidence, "request_id": request.state.request_id,
         })
         await run_in_threadpool(_archive_case, user_id, detail["case"]["id"], detail=detail)
     return await _manual_response(detail, budget, intent_source=intent_source,
@@ -576,20 +690,23 @@ async def check_case_evidence(request: Request, case_id: str, user_id: CurrentUs
     async with _manual_workflow() as budget:
         detail = await run_in_threadpool(_mcp, "lifeledger", "get_case", user_id, {"case_id": case_id})
         case = detail["case"]
-        _require_demo_mail(user_id)
-        _require_fixture_case(case)
+        mode = _mail_mode(user_id)
+        _require_case_mail_mode(case, mode)
+        if case["verification_status"] in FINAL_CASE_STATES:
+            return await _manual_response(detail, budget)
         extraction = _evidence_mode()
         evidence = await _manual_evidence(request, user_id, case["order_id"], case=case, case_id=case_id,
                                           query_hint=item.query_hint if item else None,
-                                          extraction=extraction) if case["category"] == "refund" else []
-        detail = await _apply_fixture_check(request, user_id, case_id, evidence)
+                                          extraction=extraction, mode=mode) if case["category"] == "refund" else []
+        detail = await _apply_mail_check(request, user_id, case_id, evidence, mode)
         return await _manual_response(detail, budget, evidence_source=extraction if evidence else None)
 
 
 @app.post("/api/cases/{case_id}/evidence/{evidence_id}/verify")
 def verify_case_evidence(case_id: str, evidence_id: str, user_id: CurrentUser, _item: StrictRequest | None = None):
-    result = _mcp("lifeledger", "verify_fixture_evidence", user_id,
-                  {"case_id": case_id, "evidence_id": evidence_id})
+    case = _mcp("lifeledger", "get_case", user_id, {"case_id": case_id})["case"]
+    tool = "verify_live_evidence" if case["source_type"] == GMAIL_CASE_SOURCES["live"] else "verify_fixture_evidence"
+    result = _mcp("lifeledger", tool, user_id, {"case_id": case_id, "evidence_id": evidence_id})
     _archive_case(user_id, case_id)
     return result
 
@@ -631,7 +748,8 @@ async def confirm_receipt(case_id: str, item: ReceiptConfirmation, user_id: Curr
         raise ApiError(422, "confirmation_required", "Explicit confirmation is required.")
     async with _manual_workflow() as budget:
         detail = await run_in_threadpool(_mcp, "lifeledger", "get_case", user_id, {"case_id": case_id})
-        _require_fixture_case(detail["case"])
+        if detail["case"]["source_type"] not in GMAIL_CASE_SOURCES.values():
+            raise ApiError(409, "source_mode_conflict", "This case has no linked mailbox evidence.")
         result = await run_in_threadpool(_mcp, "lifeledger", "verify_completion", user_id,
                                          {"case_id": case_id, "user_confirmed": True})
         detail = await run_in_threadpool(_mcp, "lifeledger", "get_case", user_id, {"case_id": case_id})
@@ -718,16 +836,17 @@ def cancel_followup(case_id: str, job_id: UUID, user_id: CurrentUser):
     return _mcp("lifeledger", "cancel_followup_job", user_id, {"case_id": case_id, "job_id": str(job_id)})
 
 
-def _run_followup_job(request, claim):
+def _run_followup_job(request, claim, mode="demo"):
     try:
         if not claim_is_active(claim):
             settle_failure(claim, "job_error")
             return
         extraction = _evidence_mode()
-        evidence = _collect_fixture_evidence(
-            request, claim.user_id, claim.order_id, followup=True, case_id=claim.case_ref,
-            query_hint=claim.query_hint, extraction=extraction,
-        )
+        options = {"followup": True, "case_id": claim.case_ref, "query_hint": claim.query_hint, "extraction": extraction}
+        if mode == "live":
+            evidence = asyncio.run(_collect_evidence(request, claim.user_id, claim.order_id, server="gmail_live", **options))
+        else:
+            evidence = _collect_fixture_evidence(request, claim.user_id, claim.order_id, **options)
         result = _mcp("lifeledger", "finish_followup_attempt", claim.user_id, {
             "case_id": claim.case_ref, "job_id": str(claim.job_id), "attempt_id": str(claim.attempt_id),
             "request_id": request.state.request_id, "evidence": evidence, "extraction": extraction,
@@ -743,16 +862,16 @@ def _run_followup_job(request, claim):
         settle_failure(claim, "job_error")
 
 
-def _run_followup_batch(request, item):
+def _run_followup_batch(request, item, mode, owner_id):
     run_id, inserted = start_run(item.request_id)
     if inserted:
         start = monotonic()
         for _ in range(item.limit):
-            found, claim = claim_due(run_id)
+            found, claim = claim_due(run_id, source=GMAIL_CASE_SOURCES[mode], owner_id=owner_id)
             if not found:
                 break
             if claim is not None:
-                _run_followup_job(request, claim)
+                _run_followup_job(request, claim, mode)
             if monotonic() - start >= 30:
                 break
     return run_result(run_id)
@@ -769,11 +888,25 @@ async def run_followups(request: Request):
         item = SchedulerRun.model_validate(await request.json())
     except ValueError:
         raise ApiError(422, "invalid_request", "Check the request fields and try again.") from None
-    if os.getenv("GMAIL_MODE", "demo") != "demo":
-        raise ApiError(503, "gmail_unavailable", "Live Gmail is unavailable.")
-    return await run_in_threadpool(_run_followup_batch, request, item)
+    owner = None
+    if os.getenv("GMAIL_MODE", "demo") == "live":
+        try:
+            owner = UUID(os.getenv("GMAIL_MAILBOX_OWNER_ID", ""))
+        except ValueError:
+            raise ApiError(503, "gmail_unavailable", "Live Gmail is unavailable.") from None
+    mode = _mail_mode(owner)
+    return await run_in_threadpool(_run_followup_batch, request, item, mode, owner)
 
 
 @app.get("/")
 def index():
-    return FileResponse(ROOT / "frontend" / "index.html")
+    return FileResponse(ROOT / "frontend" / "index.html", headers={
+        "Content-Security-Policy": (
+            "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+            "media-src https: 'self'; object-src 'none'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+        ),
+        "Referrer-Policy": "no-referrer",
+    })
+
+
+app.mount("/assets", StaticFiles(directory=ROOT / "frontend" / "assets", check_dir=False), name="assets")

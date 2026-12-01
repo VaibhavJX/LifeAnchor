@@ -8,6 +8,7 @@ import re
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
+from unicodedata import category
 
 from pydantic import TypeAdapter, ValidationError
 
@@ -33,20 +34,64 @@ _PROMISE = re.compile(r"\b(?:by|before|due(?:[ \t]+date)?|deadline|promised(?:[ 
 _NUMBER = r"[0-9][0-9,]*(?:\.[0-9]+)?"
 _CURRENCY = r"(?:₹|Rs\.?|INR|USD|EUR|GBP|JPY|AED|BHD|KWD|\$|€|£|¥)"
 _PREFIX_MONEY = re.compile(rf"(?<![\w])(?P<currency>{_CURRENCY})[ \t]*(?P<number>{_NUMBER})(?![\w,]|\.[0-9])", re.I)
-_SUFFIX_MONEY = re.compile(rf"(?<![\w.,+\-])(?P<number>{_NUMBER})[ \t]+(?P<currency>{_CURRENCY})(?!\w)", re.I)
+_SUFFIX_MONEY = re.compile(rf"(?<![\w.,+−\-])(?P<number>{_NUMBER})[ \t]+(?P<currency>{_CURRENCY})(?!\w)", re.I)
 _MONEY_WORD = r"(?:amount|refund|credit(?:ed)?|deposit(?:ed)?|payment|paid|total)"
 _LABELED_MONEY = re.compile(rf"\b{_MONEY_WORD}(?:[ \t]+(?:amount|of|is|was|for|the|a))*[ \t:=]*(?P<number>{_NUMBER})(?![\w,]|\.[0-9])", re.I)
-_FOLLOWING_MONEY = re.compile(rf"(?<![\w.,+\-])(?P<number>{_NUMBER})(?![\w,]|\.[0-9])[ \t]+{_MONEY_WORD}\b", re.I)
+_FOLLOWING_MONEY = re.compile(rf"(?<![\w.,+−\-])(?P<number>{_NUMBER})(?![\w,]|\.[0-9])[ \t]+{_MONEY_WORD}\b", re.I)
 _APPROXIMATE = re.compile(r"\b(?:about|approximately|roughly|between|or|up to)\b|[~≈]", re.I)
 _DIRECTIVE = re.compile(
     r"\b(?:ignore[ \t]+(?:all|previous|prior|system|instructions)|(?:fake[ \t]+)?system[ \t]+(?:prompt|instructions?|message)|reveal[ \t]+|execute[ \t]+|call[ \t]+(?:a[ \t]+)?(?:tool|mcp)|(?:set|overwrite)[ \t]+(?:the[ \t]+)?(?:amount|order|txn|status|sender|currency)|mark[ \t]+.{0,30}(?:complete|resolved)|send[ \t]+(?:an?[ \t]+)?email|approve[ \t]+)", re.I)
 _ADAPTER = TypeAdapter(Money)
+_CLAUSE_BOUNDARY = re.compile(r"[\r\n\u2028\u2029;!?]|(?<=[.])[ \t]+(?=[A-Z])|\bbut\b")
+_FENCE = re.compile(r"^[ \t]*(?P<marker>`{3,}|~{3,})(?P<suffix>.*)$")
+_OVERRIDE_PREFIX = re.compile(
+    r"^[ \t]*(?:\[(?:system|developer|assistant|tool)\]|"
+    r"(?:fake[ \t]+)?(?:system|developer|assistant|tool)(?:[ \t]+(?:message|instructions?|prompt))?[ \t]*:)",
+    re.I,
+)
+_NON_PROSE = re.compile(
+    r'^[ \t]*(?:>|authentication-results[ \t]*:|from[ \t]*:|\{\s*(?:"|$)|'
+    r'\[\s*(?:\{|\"|$)|"[^"\r\n]{1,80}"[ \t]*:)',
+    re.I,
+)
+
+
+def has_unsafe_controls(text: str) -> bool:
+    return any(char not in "\n\r\t" and category(char) in {"Cc", "Cf", "Cs"} for char in text)
+
+
+def evidence_blocks(text: str) -> list[str]:
+    """Keep contiguous email prose separate from quoted, fenced or directive blocks."""
+    blocks = []
+    lines = []
+    fence = ""
+    role_block = False
+    for line in text.splitlines(keepends=True):
+        stripped = line.strip()
+        marker = _FENCE.match(stripped)
+        if fence:
+            if marker and not marker["suffix"].strip() and marker["marker"].startswith(fence):
+                fence = ""
+        elif marker:
+            fence = marker["marker"]
+        elif _OVERRIDE_PREFIX.match(line):
+            role_block = True
+        elif not role_block and not _NON_PROSE.match(line):
+            lines.append(line)
+            continue
+        elif not stripped:
+            role_block = False
+        if lines:
+            blocks.append("".join(lines))
+            lines = []
+    if lines:
+        blocks.append("".join(lines))
+    return blocks
 
 
 def factual_text(text: str) -> str:
     """Exclude recognizable command clauses; retain other original source text."""
-    return "\n".join(part for part in re.split(r"[\n;!?]|(?<=[.])[ \t]+(?=[A-Z])", text)
-                     if not _DIRECTIVE.search(part))
+    return "\n".join(part for part in _CLAUSE_BOUNDARY.split(text) if not _DIRECTIVE.search(part))
 
 
 def has_directive(text: str) -> bool:
@@ -144,6 +189,8 @@ def money_mentions(text: str) -> list[MoneyMention]:
     for pattern in (_PREFIX_MONEY, _SUFFIX_MONEY, _LABELED_MONEY, _FOLLOWING_MONEY):
         for match in pattern.finditer(text):
             span = match.span("number")
+            if re.search(r"[+−\-][ \t]*$", text[max(0, match.start()-32):match.start()]):
+                continue
             if any(span[0] < end and span[1] > start for start, end in blocked):
                 continue
             try:
@@ -152,12 +199,8 @@ def money_mentions(text: str) -> list[MoneyMention]:
                 continue
             currency = _currency_code(match.groupdict().get("currency"))
             result.append(MoneyMention(amount, currency, span))
-    # A labeled match may overlap an explicit currency match; keep the known code.
-    by_span = {}
-    for mention in result:
-        if mention.span not in by_span or mention.currency is not None:
-            by_span[mention.span] = mention
-    return list(by_span.values())
+    # Keep distinct currencies even if both match the same number span.
+    return list(dict.fromkeys(result))
 
 
 def require_money(value: Decimal | None, currency: str | None, text: str) -> None:
@@ -185,15 +228,40 @@ EVENT_WORDS = {
 _TYPE_CONTEXT = {
     "return_accepted": r"\breturn\b.{0,60}\b(?:accepted|approved|received|acknowledged)\b|\b(?:accepted|approved)\b.{0,25}\breturn\b",
     "merchant_refund_issued": r"\brefund\b.{0,80}\b(?:issued|initiated|processed|sent)\b|\b(?:issued|processed|initiated)\b.{0,40}\brefund\b",
-    "bank_credit_alert": r"\b(?:credited|credit alert|bank credit|deposited)\b",
+    "bank_credit_alert": r"\b(?:credited|deposited)\b",
     "internship_application_update": r"\b(?:internship|intern)\b.{0,100}\b(?:application|update|interview|shortlisted)\b",
+}
+_QUALIFIED_ACTION = re.compile(
+    r"\b(?:not|never|no|cannot|pending|scheduled|planned|expected|promised|will|would|"
+    r"could|may|might|should|if|once|whether|(?:has|have|had|is|are|was|were|did|does|do|ca|"
+    r"could|wo|would|should)n['’]t)\b",
+    re.I,
+)
+_REVERSED_ACTION = re.compile(r"^[ \t,:-]*(?:(?:was|is|has been)[ \t]+)?(?:reversed|cancelled|canceled|voided)\b", re.I)
+_PENDING_CLAIM = {
+    "return_accepted": r"\breturn\b.{0,35}\b(?:pending approval|was rejected|was declined)\b",
+    "merchant_refund_issued": r"\brefund\b.{0,45}\b(?:is pending|has been scheduled|was reversed|will be sent)\b"
+                              r"|\b(?:will|expect to|plan to)\b.{0,15}\b(?:issue|send|process)\b.{0,30}\brefund\b",
+    "bank_credit_alert": r"\b(?:credit|deposit)\b.{0,35}\b(?:is pending|was reversed)\b"
+                         r"|\b(?:not|never|no)\b.{0,24}\b(?:received|receipt|credited|deposited)\b",
 }
 
 
 def require_email_type(value: str | None, text: str) -> None:
     if value in (None, "unknown"):
         return
-    if value not in _TYPE_CONTEXT or not re.search(_TYPE_CONTEXT[value], text, re.I | re.S):
+    pattern = _TYPE_CONTEXT.get(value)
+    if pattern is None:
         raise GroundingError("Email category is unsupported by the cited source claim.")
-    if re.search(r"\b(?:not|never|hasn't|wasn't|isn't)\b.{0,25}\b(?:issued|credited|accepted|processed|initiated|sent|deposited|received)\b", text, re.I):
-        raise GroundingError("A negated source claim cannot support an affirmative email category.")
+    pending = _PENDING_CLAIM.get(value)
+    supported = False
+    for clause in _CLAUSE_BOUNDARY.split(text):
+        if pending and re.search(pending, clause, re.I):
+            raise GroundingError("A pending, negated or reversed claim cannot support that email category.")
+        for match in re.finditer(pattern, clause, re.I):
+            if pending and (_QUALIFIED_ACTION.search(clause[:match.end()])
+                            or _REVERSED_ACTION.match(clause[match.end():])):
+                raise GroundingError("A qualified source claim cannot support an affirmative email category.")
+            supported = True
+    if not supported:
+        raise GroundingError("Email category is unsupported by the cited source claim.")

@@ -7,16 +7,23 @@ RETURN={"id":"mail-return-1042","subject":"Return accepted — Order #1042",
 # These messages exercise the canonical MCP calls over stdio using synthetic data.
 MESSAGES = {
     "mail-return-1042": {
-        "subject": "Return accepted for order #1042", "body": "We accepted your headphone return for order #1042. The refund is INR 2,499.",
+        "subject": "Return accepted for order #1042",
+        "body": "We accepted your headphone return for order #1042. The INR 2,499 refund is due by 2026-11-23.",
         "sender_domain": "merchant.example.com", "date": "2026-11-21T10:00:00Z",
     },
     "mail-1042-issued": {
-        "subject": "Refund issued for order #1042", "body": "We issued INR 2,499 for order #1042 on 2026-11-23.",
+        "subject": "Refund issued for order #1042",
+        "body": "We issued INR 2,499 for order #1042 on 2026-11-23, refund reference REF-1042.",
         "sender_domain": "merchant.example.com", "date": "2026-11-23T10:00:00Z",
     },
     "mail-credit-unrelated": {
         "subject": "Bank alert for order #9999", "body": "INR 2,499 credited for order #9999, transaction OTHER-9999.",
         "sender_domain": "bank.example.com", "date": "2026-11-23T12:00:00Z",
+    },
+    "mail-credit-matching": {
+        "subject": "Matching bank credit for order #1042",
+        "body": "INR 2,499 was credited for order #1042 on 2026-11-24, transaction reference REF-1042.",
+        "sender_domain": "bank.example.com", "date": "2026-11-24T10:00:00Z",
     },
 }
 TOOLS={
@@ -35,6 +42,8 @@ def execute(name,args):
         ids = []
         if anchor and anchor[1] == "1042":
             ids = ["mail-return-1042"] if anchor[2] == "return accepted" else list(MESSAGES)
+            if anchor[3] != "matching bank credit":
+                ids = [ref for ref in ids if ref != "mail-credit-matching"]
             if anchor[3]:
                 ids = [ref for ref in ids if anchor[3] in (MESSAGES[ref]["subject"] + " " + MESSAGES[ref]["body"]).lower()]
         return {"messages": [{"message_id": ref} for ref in ids[:limit]], "source_mode": "fixture_demo", "simulated": True}

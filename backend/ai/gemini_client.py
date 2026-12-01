@@ -228,7 +228,7 @@ def _validate_input(user_prompt: str) -> None:
         raise AIInputValidationError("A nonblank responsibility prompt is required.")
     if len(user_prompt) > MAX_INPUT_CHARS:
         raise AIInputValidationError("The responsibility prompt exceeds the input limit.")
-    if any(ord(char) < 32 and char not in "\n\r\t" for char in user_prompt):
+    if grounding.has_unsafe_controls(user_prompt):
         raise AIInputValidationError("The responsibility prompt contains invalid controls.")
 
 
@@ -278,6 +278,16 @@ def _validate_source_facts(result: UserIntentExtraction, user_prompt: str) -> No
         raise AIOutputValidationError("Gemini intent contains facts unsupported by source context.") from None
 
 
+def _unique_json_fields(fields: list[tuple[str, object]]) -> dict[str, object]:
+    result = dict(fields)
+    if len(result) != len(fields):
+        raise ValueError("Duplicate JSON fields.")
+    if any(grounding.has_unsafe_controls(key) or (isinstance(value, str) and grounding.has_unsafe_controls(value))
+           for key, value in fields):
+        raise ValueError("Invalid controls in JSON fields.")
+    return result
+
+
 def _response_text(response: types.GenerateContentResponse) -> str:
     if not isinstance(response, types.GenerateContentResponse):
         raise AIOutputValidationError("Gemini returned an invalid response envelope.")
@@ -286,11 +296,21 @@ def _response_text(response: types.GenerateContentResponse) -> str:
         raise AIOutputValidationError("Gemini did not return a complete extraction.")
     content = candidates[0].content
     parts = content.parts if content else None
-    if not parts or any(part.function_call is not None for part in parts):
+    if not parts or any(
+        any(value is not None for value in (part.function_call, part.function_response, part.executable_code,
+                                           part.code_execution_result, part.inline_data, part.file_data))
+        for part in parts
+    ):
         raise AIOutputValidationError("Gemini did not return a text extraction.")
-    text = "".join(part.text or "" for part in parts if not part.thought)
-    if not text or len(text) > MAX_RESPONSE_CHARS:
+    texts = [part.text for part in parts if part.text and not part.thought]
+    if not texts or sum(map(len, texts)) > MAX_RESPONSE_CHARS:
         raise AIOutputValidationError("Gemini returned an empty or oversized extraction.")
+    text = "".join(texts)
+    try:
+        if not isinstance(json.loads(text, object_pairs_hook=_unique_json_fields), dict):
+            raise ValueError("Expected a JSON object.")
+    except (ValueError, RecursionError):
+        raise AIOutputValidationError("Gemini returned an invalid structured JSON object.") from None
     return text
 
 
@@ -495,8 +515,9 @@ def _parse_email_response(response: types.GenerateContentResponse, email: Prepar
     if result.sender_domain is not None:
         raise AIOutputValidationError("Gemini must not supply trusted sender metadata.")
     quote = result.evidence_quote
+    blocks = [block for field in email.source_fields() for block in grounding.evidence_blocks(field)]
     if quote is not None and (len(quote) > 2000 or grounding.has_directive(quote)
-                              or not any(quote in field for field in email.source_fields())):
+                              or not any(quote in block for block in blocks)):
         raise AIOutputValidationError("Evidence quote is not an acceptable verbatim factual excerpt.")
     claims = (result.order_id, result.amount, result.currency, result.txn_ref, result.event_date, result.promised_date)
     if result.email_type in (None, "unknown"):
@@ -505,10 +526,10 @@ def _parse_email_response(response: types.GenerateContentResponse, email: Prepar
     else:
         if quote is None:
             raise AIOutputValidationError("A factual evidence quote is required for email claims.")
-        source = "\n".join(grounding.factual_text(field) for field in email.source_fields())
+        source = "\n".join(grounding.factual_text(block) for block in blocks)
         try:
-            grounding.require_email_type(result.email_type, quote)
             for text in (quote, source):
+                grounding.require_email_type(result.email_type, text)
                 grounding.require_reference(result.order_id, text, "order")
                 grounding.require_reference(result.txn_ref, text, "txn")
                 grounding.require_money(result.amount, result.currency, text)

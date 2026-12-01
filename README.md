@@ -1,102 +1,36 @@
-# LifeAnchor — AI Follow-through App
+# LifeAnchor
 
-**Track a responsibility from the original promise to evidence of completion.**
+Track what was promised, collect supporting evidence, and keep following up until you can explain the outcome. A merchant's claim that a refund was issued leaves the refund open. ProofGap keeps bank corroboration, explicit user confirmation, and simulated outcomes distinct.
 
-[Open the hosted LifeAnchor website](https://lifeanchor-hackathon.onrender.com) · [GitHub repository](https://github.com/VaibhavJX/LifeAnchor)
-
-**wHACKiest 2026 · Track 1: Make MCP Matter — Less Magic, More Utility**
-
-## Project direction
-
-LifeAnchor is being developed into a responsive web application for tracking refunds, applications, appointments and other responsibilities. The proposed **ProofGap** engine identifies which evidence supports a case and what is still missing. The intended flow is:
-
-**Discover → Extract → Create case → Follow up → Match evidence → Explain outcome → Request approval when needed**
-
-## What works in this repository today
-
-- FastAPI serves the interactive website and exposes case-management routes.
-- A custom **LifeLedger MCP server** stores cases, evidence references, status changes and approval decisions.
-- An MCP JSON-RPC client connects the backend to LifeLedger and a **fixture-based Gmail demo MCP server**.
-- A refund demo tests correct, missing, and mismatched notifications.
-- The UI displays cases, timelines, proposed actions and tool traces.
-- LifeLedger stores cases, evidence, approvals, and tool logs in PostgreSQL through `DATABASE_URL`. The schema also includes storage for follow-up jobs.
-
-- Users can register and sign in. Backend cases, approvals, and activity are scoped to the signed-in user.
-
-**Planned:** Gemini/other LLM, live Gmail OAuth, bank-credit checks, and n8n follow-ups. Demo emails are simulated, and draft approval only records the decision.
-
-## Repository structure
-
-```text
-frontend/
-  index.html                     Web dashboard served by FastAPI
-backend/
-  main.py                        FastAPI routes and database health check
-  auth.py                        Registration, login, JWT and scheduler credential checks
-  db.py                          PostgreSQL models, connections, transactions and ownership checks
-  mcp_bridge.py                  MCP JSON-RPC client
-  mcp_servers/
-    lifeledger.py                Persistent case and evidence MCP tools
-    gmail_demo.py                Synthetic email fixtures (temporary)
-alembic/versions/                PostgreSQL schema migrations
-tests/                           PostgreSQL and lifecycle checks
-data/
-  .gitkeep                       Local development data directory
-run.py                            Local app launcher
-requirements.txt                  Python dependencies
-.gitignore                        Local data and secret exclusions
-.env.example                      Local defaults and RDS configuration example
-```
+This branch is the integrated WHACKIEST 2026 Round 2 demo for **Make MCP Matter**. The app uses FastAPI, PostgreSQL, and real Gmail and LifeLedger MCP subprocesses. The default demo inbox and intent extractor use synthetic fixtures.
 
 ## Run locally
 
-Requires Python 3.11 or later.
+Use Python 3.11 or later. The tested runtime is pinned in `.python-version`.
 
 ```bash
-git clone --branch feat/m3-aws-proofgap https://github.com/VaibhavJX/LifeAnchor.git
+git clone --branch integration/lifeanchor-final https://github.com/VaibhavJX/LifeAnchor.git
 cd LifeAnchor
 python3 -m venv .venv
 source .venv/bin/activate
-pip install -r requirements.txt
+python -m pip install -r requirements.txt
 cp .env.example .env
-# Set JWT_SECRET and INTERNAL_SERVICE_TOKEN in .env before starting the app.
-./scripts/setup_local_postgres.sh
-alembic upgrade head
+```
+
+Create a local PostgreSQL database and set its DSN in `.env`. The optional `scripts/setup_local_postgres.sh` creates separate development and test databases using PostgreSQL 16 from Homebrew. On other systems, create equivalent databases and configure `DATABASE_URL` and `TEST_DATABASE_URL`. Generate independent random values of at least 32 bytes for `JWT_SECRET` and `INTERNAL_SERVICE_TOKEN`. Keep `GMAIL_MODE=demo` for the demo.
+
+```bash
+python -m alembic upgrade head
 python run.py
 ```
 
-The setup script uses PostgreSQL 16 installed through Homebrew. On other platforms, start a local PostgreSQL server, create separate development and test databases, and point `DATABASE_URL` and `TEST_DATABASE_URL` at them. The test database name must end in `_test`. Set independent random values of at least 32 bytes for the two secrets. Open **http://127.0.0.1:8000** and create an account. See the [Phase 3 authentication handoff](docs/member-3-phase-3-auth.md) for request examples and CORS configuration.
+Open the [local app](http://127.0.0.1:8000) and register. Use the order #1042 example to exercise the synthetic refund.
 
-Run existing automated checks with:
+## Tests and operation
 
-```bash
-./scripts/run_database_tests.sh
-```
+- Run `./scripts/run_database_tests.sh` with a separate PostgreSQL `TEST_DATABASE_URL` ending in `_test`. The script checks the connected database before applying migrations.
+- Import [the n8n workflow](deploy/n8n/followup-workflow.json) for scheduled checks. Configure the backend URL and a Header Auth credential in n8n.
+- Use the [judge demo and deployment guide](docs/demo-and-deployment.md) for the complete walk-through, browser test, environment, and staging checks.
+- Read the [architecture](docs/final-architecture.md), [branch recovery and security report](docs/recovery-and-security.md), and [integration verification](docs/integration-verification.md) for the implementation and remaining cloud checks.
 
-## Round 2 implementation order
-
-1. **Security first:** protect routes, isolate users, store secrets outside Git and restrict external integrations to a dedicated test account.
-2. **Persistent data:** deploy the LifeLedger PostgreSQL schema and verify durability on the target database.
-3. **Real LLM:** use structured extraction to identify responsibility, amount, reference and due date, with validation in code.
-4. **Gmail:** authorize a dedicated synthetic test mailbox through OAuth and expose read/search capabilities through MCP.
-5. **ProofGap:** match merchant messages against bank-notification emails, track uncertainty, and distinguish merchant-issued from user-confirmed or independently corroborated receipt.
-6. **n8n:** add authenticated, scheduled follow-up workflows that call the backend; keep verification rules and case ownership in LifeAnchor.
-7. **Optional:** sponsor-powered voice summaries with ElevenLabs or sponsor-suitable scheduling with AWS if time permits.
-
-Do not interpret an email about a refund being **issued** as proof it was **credited**. A matching bank notification is stronger corroboration, but can still require authentication and reference checks.
-
-## Deployment
-
-Render is already connected to `main` and automatically deploys new commits.
-
-- URL: https://lifeanchor-hackathon.onrender.com
-- Build command: `pip install -r requirements.txt`
-- Start command: `uvicorn backend.main:app --host 0.0.0.0 --port ${PORT:-10000}`
-
-For the Member 3 release branch, set `DATABASE_URL` and apply `alembic upgrade head` before startup. Deployment, synthetic demo reset, and team handoff instructions are in the [Phase 9 release report](docs/member-3-phase-9-release.md). The [Member 3 RDS guide](docs/member-3-rds-setup.md) covers the network, database roles, and certificate verification.
-
-This branch protects its API routes with account or scheduler credentials. The deployed service on `main` uses a separate revision. Use synthetic Gmail fixtures until the team's Gate 1 checks pass and the live mailbox integration is reviewed.
-
-## Status
-
-**Round 2 foundation — not yet a production-ready app.** Keep the synthetic Gmail fixtures until the live integration is implemented and tested, so the end-to-end workflow remains demonstrable.
+The existing public Render site serves a separate legacy deployment. Stage the integrated branch on an approved deployment with PostgreSQL before using real service credentials. [Existing hosted health endpoint](https://lifeanchor-hackathon.onrender.com/api/health)

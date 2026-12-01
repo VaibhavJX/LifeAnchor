@@ -1,0 +1,81 @@
+{
+  "name": "LifeAnchor scheduled follow-up",
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {"interval": [{"field": "minutes", "minutesInterval": 5}]}
+      },
+      "id": "89aa44ae-763f-4ae5-bb78-f10e5ef72289",
+      "name": "Every five minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [0, 0]
+    },
+    {
+      "parameters": {},
+      "id": "5aa0ca25-8bea-469d-9bac-2d125a8333ce",
+      "name": "Test one run",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [0, 200]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://lifeanchor-backend.example/api/internal/followups/run",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ request_id: 'n8n-' + $execution.id, limit: 5 }) }}",
+        "options": {"timeout": 150000}
+      },
+      "id": "c48f9177-9806-40d2-8dbb-5e8607c2f159",
+      "name": "Run due follow-ups",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [270, 100],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {"caseSensitive": true, "leftValue": "", "typeValidation": "strict", "version": 2},
+          "conditions": [
+            {
+              "id": "4c1b99fa-8f17-45eb-86c3-b42efe19feb9",
+              "leftValue": "={{ !Array.isArray($json.jobs) || $json.jobs.some(job => ['failed', 'expired'].includes(job.status)) }}",
+              "rightValue": "",
+              "operator": {"type": "boolean", "operation": "true", "singleValue": true}
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a1da23a4-3e19-4fd3-b571-510be61acad1",
+      "name": "Check for terminal failures",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [540, 100]
+    },
+    {
+      "parameters": {"errorMessage": "LifeAnchor returned a terminal job failure or an invalid response. See the sanitized run result in this execution."},
+      "id": "c4292715-910b-4f86-9524-90a58c79ab1a",
+      "name": "Report scheduler failure",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [820, 0]
+    }
+  ],
+  "connections": {
+    "Every five minutes": {"main": [[{"node": "Run due follow-ups", "type": "main", "index": 0}]]},
+    "Test one run": {"main": [[{"node": "Run due follow-ups", "type": "main", "index": 0}]]},
+    "Run due follow-ups": {"main": [[{"node": "Check for terminal failures", "type": "main", "index": 0}]]},
+    "Check for terminal failures": {"main": [[{"node": "Report scheduler failure", "type": "main", "index": 0}], []]}
+  },
+  "settings": {"executionOrder": "v1", "timezone": "UTC"}
+}

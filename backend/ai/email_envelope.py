@@ -12,6 +12,7 @@ from typing import Mapping
 
 from pydantic import TypeAdapter, ValidationError
 
+from .grounding import has_unsafe_controls
 from .schemas import SenderDomain
 
 
@@ -61,7 +62,7 @@ class PreparedEmail:
 def _text(value, limit: int, *, nullable: bool = False) -> str | None:
     if nullable and value is None:
         return None
-    if not isinstance(value, str) or len(value) > limit or any(ord(c) < 32 and c not in "\n\r\t" for c in value):
+    if not isinstance(value, str) or len(value) > limit or has_unsafe_controls(value):
         raise EnvelopeError("Invalid or oversized Gmail envelope text.")
     return value
 

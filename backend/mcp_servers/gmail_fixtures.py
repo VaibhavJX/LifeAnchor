@@ -76,6 +76,7 @@ _FIXTURES: tuple[FixtureRecord, ...] = (
                 "snippet": "Example Store has issued a refund of INR 2499 for order #1042.",
                 "body_text": (
                     "Hello, Example Store has issued your refund of INR 2499 for Order #1042. "
+                    "Refund reference REF-1042. Issued on 2026-11-20. "
                     "Please allow 3-5 business days for your bank to credit the account."
                 ),
                 "labels": ["INBOX"],
@@ -166,7 +167,17 @@ _FIXTURES: tuple[FixtureRecord, ...] = (
     ),
 )
 
+_MATCHING_CREDIT = FixtureRecord(email=NormalizedEmail.model_validate({
+    "id": "mail-credit-matching", "thread_id": "thread-bank-linked-1042",
+    "from": "alerts@bank.example.com", "to": ["test-mailbox@example.test"],
+    "subject": "Matching bank credit for order #1042", "date": "2026-11-24T10:00:00Z",
+    "snippet": "INR 2499 was credited for order #1042.",
+    "body_text": "INR 2499 was credited for order #1042 on 2026-11-24, transaction reference REF-1042.",
+    "labels": ["INBOX"], "source_mode": "fixture", "simulated": True,
+}), order_id="1042", amount=2499)
+
 _BY_ID: dict[str, FixtureRecord] = {rec.email.id: rec for rec in _FIXTURES}
+_BY_ID[_MATCHING_CREDIT.email.id] = _MATCHING_CREDIT
 _BY_SCENARIO: dict[str, FixtureRecord] = {
     rec.scenario_key: rec for rec in _FIXTURES if rec.scenario_key is not None
 }
@@ -221,7 +232,8 @@ def fixture_search_messages(
 
     terms = [tok for tok in query.strip().lower().split() if tok]
     matched: list[NormalizedEmail] = []
-    for rec in _FIXTURES:
+    records = (*_FIXTURES, _MATCHING_CREDIT) if "matching bank credit" in query.casefold() else _FIXTURES
+    for rec in records:
         em = rec.email
         if not include_spam_trash and any(lbl in ("SPAM", "TRASH") for lbl in em.labels):
             continue

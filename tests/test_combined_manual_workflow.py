@@ -14,7 +14,7 @@ from sqlalchemy import select
 from backend import main
 from backend.ai.schemas import EmailEvidenceExtraction, UserIntentExtraction
 from backend.db import Case, EvidenceItem, transaction, utc_now
-from backend.mcp_servers.lifeledger import _fixture_proof
+from backend.mcp_servers.lifeledger import _refund_proof
 from test_member1_evidence import response
 
 
@@ -112,7 +112,7 @@ class CombinedManualWorkflowTests(unittest.TestCase):
                 self.assertIsNone(row.gmail_provenance["authentication_results"])
                 self.assertNotIn("body", row.gmail_provenance)
             with patch("backend.mcp_servers.lifeledger.now", return_value=utc_now() - timedelta(hours=1)):
-                proof, _ = _fixture_proof(session, case)
+                proof, _ = _refund_proof(session, case)
             self.assertNotIn("observation_time_conflict", proof.reasons)
             self.assertEqual(proof.verification_status.value, "USER_CONFIRMED_RESOLVED", proof.reasons)
 

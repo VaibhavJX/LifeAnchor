@@ -1,7 +1,51 @@
-# Member 1 integration contract: Phase 0 schemas through Phase 3 narration
+# Member 1 integration contract through Phase 7
 
 Prepared 2026-12-01 for WHACKIEST 2026 Round 2. Owner: Member 1, Gemini AI and
 ElevenLabs Voice Lead. Branch: `feat/m1-gemini-voice`; integration base: `dev`.
+
+## Phase 7 current release handoff
+
+December 1, 2026: the frozen Member 1 baseline is `65db6fa`, Member 2 is
+`52da139`, Member 3 is `0b7a59d`, and the user-designated Member 4 frontend/n8n
+reference is main at `94cceab`. There is no separately confirmed Member 4 branch.
+The current main UI and n8n example do not yet implement Member 3's authenticated
+case, audio and scheduler contracts. No shared source or workflow was changed.
+
+The six current Member 1 interfaces are `extract_user_intent`,
+`extract_email_evidence`, `get_email_provenance`,
+`explain_proofgap(case, gap_result, *, use_provider=True)`,
+`draft_support_followup(case, missing_gaps)`, and
+`generate_case_narration_text(case, gap_result)`. The extraction schemas, exact
+Decimal/string money, nine-field envelope, separate provenance and authoritative
+ProofGap status remain unchanged. Drafts render locally with no provider call;
+the optional narration plan cannot alter the locally rendered explanation.
+The existing Member 3 speech and storage services are reused.
+
+Final Phase 7 scope passed **243 distinct tests**: 169 Member 1 offline/component,
+64 shared backend/database, and ten dedicated HTTP/audio tests. Default Member 1
+discovery was 188 tests with 19 skips; ten of those ran separately, leaving nine
+opt-in live tests unrun. The first combined command had three HTTP class setup
+errors because their safety guard required a different disposable database.
+The dedicated rerun passed after selecting that database, without changing the
+guard or application. No new paid provider calls were made. Dependency compatibility
+passed; the Phase 6 zero-advisory result remains historical for the same installed
+environment. Historical live Gemini timings and Member 3's live synthesis report
+are preserved in the phase reports, not represented as fresh Phase 7 runs.
+
+**Gate 1 remains pending. Gate 2 passes for the local fixture HTTP lifecycle.**
+Branch resolution, main frontend/n8n adaptation, a real CI run, deployment/migration
+wiring and shared cloud/security checks remain release prerequisites. A proposed
+CI-only YAML is documented for Member 3 approval; it is not installed or executed
+on GitHub Actions. No AWS deployment or release merge was triggered.
+
+- [Phase 7 release baseline, merge conflicts, CI proposal, tests and owner handoffs](MEMBER1_PHASE7_RELEASE.md)
+- [Jury speeches, architecture, exact interfaces, demo/fallbacks, questions and README proposal](MEMBER1_JURY_GUIDE.md)
+
+## Historical phase records
+
+The sections below preserve their original audit dates, proposals and stopping
+boundaries. Later phase sections and the current Phase 7 overview supersede
+older provisional or unimplemented descriptions.
 
 ## Status and authority
 
@@ -193,10 +237,9 @@ ungrounded quotes/facts and never let Gemini choose a final ProofGap status.
 
 ## AI/service signatures and confirmation status
 
-The first five signatures below are implemented. Member 3 confirmed the case and
-ProofGap mapping inputs for Phase 3; their adapter is documented in that section.
-The ElevenLabs synthesis signature remains proposed and unimplemented. Async network
-calls fit FastAPI without blocking its event loop.
+The five AI signatures below are implemented. Member 3 confirmed the case and
+ProofGap mapping inputs for Phase 3. Member 3's existing audio route and REST
+service consume the narration helper as described in the Phase 5 section.
 
 ```python
 async def extract_user_intent(prompt: str) -> UserIntentExtraction: ...
@@ -204,7 +247,6 @@ async def extract_email_evidence(email: Mapping[str, object]) -> EmailEvidenceEx
 async def explain_proofgap(case: object, gap_result: object) -> str: ...
 async def draft_support_followup(case: object, missing_gaps: Sequence[str]) -> FollowupDraftOutput: ...
 def generate_case_narration_text(case: object, gap_result: object) -> str: ...
-async def synthesize_case_narration(user_id: str, case_id: str, narration_text: str) -> NarrationAudioResult: ...
 ```
 
 | Callable | Input/output semantics to confirm |
@@ -213,13 +255,11 @@ async def synthesize_case_narration(user_id: str, case_id: str, narration_text: 
 | `extract_email_evidence` | M2 envelope containing raw subject/body plus observed sender metadata. Returns claims only; preserve message ID, source mode and authentication metadata separately. Missing email is a caller-level no-evidence condition, not a synthetic bank claim. |
 | `explain_proofgap` | M3 case + deterministic result; returns a factual two-sentence explanation preserving the supplied decision and uncertainty. Never changes case state. |
 | `draft_support_followup` | M3 case + missing-gap strings; returns proposed subject/body, citing only available ID, amount, currency and date. No send, approval, ledger write or scheduler action. |
-| `generate_case_narration_text` | Same grounded inputs; returns at most about 40 words. Mention next scheduled check only if supplied, not merely because n8n is planned. |
-| `synthesize_case_narration` | Caller-authorized user/case plus narration; returns proposed `NarrationAudioResult` dictionary: `text: str`, `audio_available: bool`, nullable string `audio_url`. Use `eleven_flash_v2_5` after Gate 2, reuse M3's private S3 cache and return a freshly signed MP3 URL. No public bucket or endpoint is created by M1. |
+| `generate_case_narration_text` | Case category and authoritative ProofGap result produce at most 40 words. The text preserves simulation and omits private evidence, exact amounts, identifiers, and schedules. |
 
-Cache key proposal: include authorized user/case scope plus hash of text, voice ID,
-model and output format. Cache MP3 objects, not expiring URLs. M3 must confirm cache
-lookup, upload/sign signatures, ownership checks and URL lifetime (workflow proposes
-15 minutes). Do not invent an S3 helper implementation inside Member 1's files.
+The authenticated audio route reuses Member 3's storage helper. Cache objects are
+scoped to the owner and case. The digest covers text, voice, model, and format.
+Each cache hit can issue a freshly signed MP3 URL with up to 900 seconds of lifetime.
 
 ## Error handling
 
@@ -239,10 +279,10 @@ Never silently fall back to invented evidence, a different currency or a success
 M3 owns HTTP status mapping and retry policy; failed extraction must leave case
 verification unchanged and record a sanitized error.
 
-Voice failure proposal: return `{ "text": "<grounded narration>",
-"audio_available": false, "audio_url": null }` for quota, timeout or cache/provider
-failure, preserving the text. Never return an unusable URL as successful audio.
-No raw email bodies, API keys, OAuth tokens or signed URLs in diagnostic logs.
+Voice errors return HTTP 200 with `audio_available: false`, `text`, the preserved
+verification status and simulation label, and a sanitized `error_code`. Fields
+specific to playable audio are omitted in this shape. Diagnostic logs exclude
+raw email bodies, API keys, OAuth tokens, and signed URLs.
 
 ## Phase 0 dependencies and proposed later environment
 
@@ -1125,5 +1165,80 @@ The Phase 2 Gmail mismatch remains a Phase 4 integration dependency. Member 2's
 nine-field envelope adapter is still required before Member 3 wires
 `extract_email_evidence`; M1 did not silently alter a Gmail server or bridge.
 
-Stop after Phase 3. No Phase 4 integration, ElevenLabs implementation, AWS/S3,
-frontend, n8n, route or ProofGap-engine change is included.
+## Phase 4 compatibility audit
+
+The real Member 2 fixture adapter produces the strict nine-field envelope for
+`mail-return-1042`. At `52da139` the adapter normalizes missing optional text
+and rejects contradictory provenance. Member 1 continues validating explicit
+source mode and nonempty content and now rejects `Reference: Order #1042` as
+support for a transaction reference. The checked-in bank fixture lacks both
+independent linkage and trusted authentication.
+
+Member 3's persisted case and deterministic result at `27a864e` work with the
+Member 1 narrator and local draft. Its existing manual API uses a different Gmail
+transport shape and its own fixture evidence, explanation and draft templates.
+The exact prompt without an order remains unresolved and skips the mailbox
+lookup. An authenticated, explicit order anchor is required by that route.
+
+[The Phase 4 audit](MEMBER1_PHASE4_INTEGRATION.md) records the tested commits,
+runtime test results, gate conditions, reproduction steps and team handoffs.
+The user ran `test_live_phase4_fixture_workflow` in their configured PowerShell
+terminal on 2026-12-01. The live Gemini cross-module smoke passed 1 of 1 tests
+with zero failures in 5.133 seconds (`OK`). It returned `RETURN_ACKNOWLEDGED`
+with `simulated: true` and `real_case_can_close: false`. The explanation
+preserved uncertainty and disclosed simulation. The editable draft for order
+`1042` displayed `₹2,499.00` and the promised date `2026-11-23`. The user
+removed `LIFEANCHOR_RUN_LIVE_INTEGRATION` after the run.
+
+That smoke exercised live Gemini, Member 2's fixture MCP and adapter, and
+Member 3's ProofGap engine directly. The focused retest at Member 3 commit
+`91d8f2a` also passed the full local fixture lifecycle through authenticated
+FastAPI with Gemini responses mocked. The user then ran
+`test_live_fixture_http_creation` with live Gemini in PowerShell. It passed
+1 of 1 tests in 9.401 seconds (`OK`) through the actual case creation route,
+fixture Gmail MCP, and isolated PostgreSQL. PostgreSQL started and stopped
+successfully. The user removed the live flags and test database variables.
+Gate 2 passed for the local fixture-mode HTTP lifecycle. Gate 1 and shared
+deployment verification remain pending.
+
+The promise-date persistence gap was resolved in Member 3 commit `0b7a59d`.
+Grounded dates from matching merchant evidence can fill a missing
+`cases.promised_at`. Rechecks preserve any existing saved date. The order 1042
+HTTP regression checks that the unsent draft includes `promised by 2026-11-23`.
+[Member 3 backend correction and regression](https://github.com/VaibhavJX/LifeAnchor/commit/0b7a59d8134b17342689490a2cded7330808f1f1)
+
+## Phase 5 audio verification
+
+Member 3's authenticated `POST /api/cases/{case_id}/explain-audio` route uses
+`generate_case_narration_text(case, gap_result)` with the saved ProofGap result.
+`VoiceSettings.from_env()` reads `ELEVENLABS_VOICE_ID` and optional
+`ELEVENLABS_MODEL_ID`, which defaults to `eleven_flash_v2_5`. The synchronous
+REST helper `synthesize_narration(text, voice)` uses the existing restricted
+`ELEVENLABS_API_KEY` and returns bounded MP3 bytes. The endpoint sends its
+response text for synthesis on a miss and reuses the private case-scoped S3
+cache on a hit.
+
+The seven statuses passed simulation, stability, privacy and word-limit
+checks. Member 1's internship confirmation wording now uses application
+terminology. The offline HTTP tests exercised cache reuse, invalidation, fresh
+signing, conditional writes, and text fallback. Member 3's recorded live
+ElevenLabs smoke used a local S3 cache. Live AWS verification is pending.
+[Phase 5 results, configuration, and playback contract](MEMBER1_PHASE5_AUDIO.md)
+
+## Phase 6 hardening
+
+Intent and evidence reject invisible controls and require a unique-key structured
+JSON object with text-only model parts. Evidence quote grounding checks eligible
+source prose and rejects recognized negation, conditional or pending events,
+conflicting classifications and competing currency labels. This validates a
+claim's source context. Sender trust and verification remain with Gmail provenance
+and ProofGap.
+
+`explain_proofgap(case, gap_result, *, use_provider=True)` also accepts the Member 3
+`use_provider=False` path for deterministic rendering. Unsupported simulated
+outcomes retain their simulation disclosure. Provider deadlines and the local
+editable draft contract are preserved.
+
+The combined fixture workflow passed. Shared Gate 1, live Gmail, and live S3
+verification remain pending. No paid provider requests were repeated.
+[Phase 6 findings, test results, and release handoff](MEMBER1_PHASE6_HARDENING.md)

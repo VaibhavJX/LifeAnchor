@@ -1,14 +1,17 @@
-"""Minimal MCP JSON-RPC client; actual tool calls over stdio, fixture Gmail data."""
+"""Minimal MCP JSON-RPC client with separate process environments per server."""
 import json, os, subprocess, sys
 from pathlib import Path
 from .gmail_contract import is_readonly_gmail_tool
 
 ROOT = Path(__file__).resolve().parents[1]
-SERVERS = {"lifeledger": "lifeledger.py", "gmail_demo": "gmail_demo.py", "gmail": "gmail.py"}
+SERVERS = {"lifeledger": "lifeledger.py", "gmail_demo": "gmail_demo.py", "gmail": "gmail.py",
+           "gmail_live": "gmail.py"}
 _RUNTIME_ENV_KEYS = {"PATH", "SYSTEMROOT", "COMSPEC", "WINDIR", "TEMP", "TMP", "LANG", "LC_ALL",
                      "PYTHONUTF8", "PYTHONIOENCODING"}
 _LEDGER_ENV_KEYS = {"DATABASE_URL", "APP_ENV", "DB_POOL_SIZE", "DB_MAX_OVERFLOW",
                     "DB_POOL_RECYCLE_SECONDS", "DB_CONNECT_TIMEOUT_SECONDS"}
+_GMAIL_LIVE_ENV_KEYS = {"GMAIL_CLIENT_ID", "GMAIL_CLIENT_SECRET", "GMAIL_REFRESH_TOKEN",
+                       "GMAIL_MAILBOX_OWNER_ID", "LIFEANCHOR_GMAIL_TEST_MAILBOX"}
 
 
 class ToolError(Exception):
@@ -23,7 +26,7 @@ def call_mcp(server, name, args=None, *, actor_id=None):
         raise ToolError(-32602)
     path = ROOT / "backend" / "mcp_servers" / SERVERS[server]
     params = {"name": name, "arguments": args or {}}
-    if server in {"lifeledger", "gmail"}:
+    if server in {"lifeledger", "gmail", "gmail_live"}:
         if actor_id is None:
             raise ToolError(-32001)
         # The API constructs this metadata separately from tool arguments.
@@ -35,10 +38,18 @@ def call_mcp(server, name, args=None, *, actor_id=None):
         {"jsonrpc":"2.0","method":"notifications/initialized","params":{}},
         {"jsonrpc":"2.0","id":2,"method":"tools/call","params":params}
     ]
-    keys = _RUNTIME_ENV_KEYS | (_LEDGER_ENV_KEYS if server == "lifeledger" else set())
+    if server == "gmail_live":
+        if os.getenv("GMAIL_MODE", "demo") != "live":
+            raise ToolError(-32000)
+        if str(actor_id) != os.getenv("GMAIL_MAILBOX_OWNER_ID"):
+            raise ToolError(-32003)
+    extra_keys = {"lifeledger": _LEDGER_ENV_KEYS, "gmail_live": _GMAIL_LIVE_ENV_KEYS}
+    keys = _RUNTIME_ENV_KEYS | extra_keys.get(server, set())
     env = {key: value for key, value in os.environ.items() if key.upper() in keys}
     env.update(PYTHONPATH=str(ROOT), LIFEANCHOR_MCP_CHILD="1")
-    if server != "lifeledger":
+    if server == "gmail_live":
+        env.update(GMAIL_MODE="live", LIFEANCHOR_GMAIL_MODE="live")
+    elif server != "lifeledger":
         env.update(GMAIL_MODE="demo", LIFEANCHOR_GMAIL_MODE="fixture")
     proc=subprocess.run([sys.executable,str(path)],
         input="\n".join(json.dumps(x) for x in commands)+"\n",

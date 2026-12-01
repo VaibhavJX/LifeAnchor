@@ -12,6 +12,7 @@ from .db import Case, FollowupAttempt, FollowupJob, FollowupRun, User, transacti
 
 
 FINAL_CASE_STATES = frozenset({"credit_corroborated", "user_confirmed_resolved", "resolved"})
+GMAIL_CASE_SOURCES = {"demo": "Gmail fixture", "live": "Gmail live"}
 ACTIVE_JOB_STATES = ("queued", "retry", "leased")
 MAX_ATTEMPTS = 4
 LEASE_DURATION = timedelta(minutes=10)
@@ -109,7 +110,7 @@ def _settle_job(job, attempt, status, timestamp, *, error=None, retry_at=None):
         job.next_check_at = retry_at
 
 
-def claim_due(run_id):
+def claim_due(run_id, *, source=GMAIL_CASE_SOURCES["demo"], owner_id=None):
     """Return (found_due_job, claim). Locks are released before provider calls."""
     with transaction() as session:
         timestamp = _now(session)
@@ -117,13 +118,14 @@ def claim_due(run_id):
         handled = select(FollowupAttempt.id).where(
             FollowupAttempt.run_id == run_id, FollowupAttempt.job_id == FollowupJob.id,
         ).exists()
+        mailbox_owner = (Case.user_id == owner_id) if source == GMAIL_CASE_SOURCES["live"] else True
         row = session.execute(
             select(FollowupJob, Case)
             .join(Case, and_(FollowupJob.case_id == Case.id, FollowupJob.user_id == Case.user_id))
             .join(User, Case.user_id == User.id)
             .where(
                 User.is_active.is_(True), Case.status.not_in(FINAL_CASE_STATES),
-                Case.source_type == "Gmail fixture", Case.category == "refund",
+                Case.source_type == source, Case.category == "refund", mailbox_owner,
                 FollowupJob.next_check_at <= timestamp, ~handled,
                 or_(FollowupJob.status.in_(("queued", "retry")), and_(FollowupJob.status == "leased", expires)),
             )
@@ -183,7 +185,7 @@ def _lock_lease(session, case, job_id, attempt_id):
 
 
 def _eligible_case(session, case):
-    return (case.status not in FINAL_CASE_STATES and case.source_type == "Gmail fixture"
+    return (case.status not in FINAL_CASE_STATES and case.source_type in GMAIL_CASE_SOURCES.values()
             and case.category == "refund" and _active_user(session, case.user_id))
 
 

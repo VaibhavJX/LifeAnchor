@@ -80,9 +80,11 @@ def _snapshot(case):
         return None
     modes = {item["source_mode"] for item in evidence}
     fixture = case.get("source_type") == "Gmail fixture"
-    mode = "fixture_demo" if fixture else ("mixed" if len(modes) > 1 else next(iter(modes), "manual"))
+    default_mode = "live_gmail" if case.get("source_type") == "Gmail live" else "manual"
+    mode = "fixture_demo" if fixture else ("mixed" if len(modes) > 1 else next(iter(modes), default_mode))
     return {"schema_version": 1, "case_id": case["id"], "source_mode": mode,
-            "simulated": fixture or "fixture_demo" in modes, "evidence": evidence, "decisions": decisions}
+            "simulated": bool(case.get("simulated")) or fixture or "fixture_demo" in modes,
+            "evidence": evidence, "decisions": decisions}
 
 
 @lru_cache(maxsize=4)

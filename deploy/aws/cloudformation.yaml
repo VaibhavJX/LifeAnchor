@@ -57,6 +57,10 @@ Parameters:
     Type: String
     Default: ""
     Description: Optional Secrets Manager ARN containing GEMINI_API_KEY JSON key.
+  SellerBotSecretArn:
+    Type: String
+    Default: ""
+    Description: Optional Secrets Manager ARN containing SELLER_EMAIL, SELLER_APP_PASSWORD, TEST_RECIPIENT_EMAIL JSON keys.
   EnableCloudFront:
     Type: String
     Default: "false"
@@ -70,6 +74,7 @@ Conditions:
   HasElevenLabsSecret: !Not [!Equals [!Ref ElevenLabsSecretArn, ""]]
   HasN8nSecret: !Not [!Equals [!Ref N8nSecretArn, ""]]
   HasGeminiSecret: !Not [!Equals [!Ref GeminiSecretArn, ""]]
+  HasSellerBotSecret: !Not [!Equals [!Ref SellerBotSecretArn, ""]]
   HasCustomRedirectUri: !Not [!Equals [!Ref GmailRedirectUri, ""]]
   UseCloudFront: !Equals [!Ref EnableCloudFront, "true"]
 
@@ -253,6 +258,16 @@ Resources:
                   Action: secretsmanager:GetSecretValue
                   Resource: !Ref GeminiSecretArn
           - !Ref AWS::NoValue
+        - !If
+          - HasSellerBotSecret
+          - PolicyName: ReadSellerBotSecret
+            PolicyDocument:
+              Version: "2012-10-17"
+              Statement:
+                - Effect: Allow
+                  Action: secretsmanager:GetSecretValue
+                  Resource: !Ref SellerBotSecretArn
+          - !Ref AWS::NoValue
 
   TaskRole:
     Type: AWS::IAM::Role
@@ -414,6 +429,21 @@ Resources:
               - HasGeminiSecret
               - Name: GEMINI_API_KEY
                 ValueFrom: !Sub "${GeminiSecretArn}:GEMINI_API_KEY::"
+              - !Ref AWS::NoValue
+            - !If
+              - HasSellerBotSecret
+              - Name: SELLER_EMAIL
+                ValueFrom: !Sub "${SellerBotSecretArn}:SELLER_EMAIL::"
+              - !Ref AWS::NoValue
+            - !If
+              - HasSellerBotSecret
+              - Name: SELLER_APP_PASSWORD
+                ValueFrom: !Sub "${SellerBotSecretArn}:SELLER_APP_PASSWORD::"
+              - !Ref AWS::NoValue
+            - !If
+              - HasSellerBotSecret
+              - Name: TEST_RECIPIENT_EMAIL
+                ValueFrom: !Sub "${SellerBotSecretArn}:TEST_RECIPIENT_EMAIL::"
               - !Ref AWS::NoValue
           LogConfiguration:
             LogDriver: awslogs

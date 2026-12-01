@@ -48,6 +48,7 @@ jobs:
               N8nWebhookUrl="${{ secrets.N8N_WEBHOOK_URL }}" \
               N8nSecretArn="${{ secrets.N8N_SECRET_ARN }}" \
               GeminiSecretArn="${{ secrets.GEMINI_SECRET_ARN }}" \
+              SellerBotSecretArn="${{ secrets.SELLER_BOT_SECRET_ARN }}" \
               EnableCloudFront="${{ vars.ENABLE_CLOUDFRONT || 'true' }}"
 
       - name: Login to Amazon ECR
@@ -85,6 +86,7 @@ jobs:
               N8nWebhookUrl="${{ secrets.N8N_WEBHOOK_URL }}" \
               N8nSecretArn="${{ secrets.N8N_SECRET_ARN }}" \
               GeminiSecretArn="${{ secrets.GEMINI_SECRET_ARN }}" \
+              SellerBotSecretArn="${{ secrets.SELLER_BOT_SECRET_ARN }}" \
               EnableCloudFront="${{ vars.ENABLE_CLOUDFRONT || 'true' }}"
 
           CLUSTER=$(aws cloudformation describe-stacks --stack-name "$STACK_NAME" \

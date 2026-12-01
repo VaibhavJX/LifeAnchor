@@ -21,7 +21,9 @@ LifeAnchor is being developed into a responsive web application for tracking ref
 - The UI displays cases, timelines, proposed actions and tool traces.
 - LifeLedger stores cases, evidence, approvals, and tool logs in PostgreSQL through `DATABASE_URL`. The schema also includes storage for follow-up jobs.
 
-**Planned:** Gemini/other LLM, live Gmail OAuth, bank-credit checks, n8n follow-ups, and production authentication. Demo emails are simulated, and draft approval only records the decision.
+- Users can register and sign in. Backend cases, approvals, and activity are scoped to the signed-in user.
+
+**Planned:** Gemini/other LLM, live Gmail OAuth, bank-credit checks, and n8n follow-ups. Demo emails are simulated, and draft approval only records the decision.
 
 ## Repository structure
 
@@ -30,7 +32,8 @@ frontend/
   index.html                     Web dashboard served by FastAPI
 backend/
   main.py                        FastAPI routes and database health check
-  db.py                          PostgreSQL models, connections and transactions
+  auth.py                        Registration, login, JWT and scheduler credential checks
+  db.py                          PostgreSQL models, connections, transactions and ownership checks
   mcp_bridge.py                  MCP JSON-RPC client
   mcp_servers/
     lifeledger.py                Persistent case and evidence MCP tools
@@ -56,12 +59,13 @@ python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env
+# Set JWT_SECRET and INTERNAL_SERVICE_TOKEN in .env before starting the app.
 ./scripts/setup_local_postgres.sh
 alembic upgrade head
 python run.py
 ```
 
-The setup script uses PostgreSQL 16 installed through Homebrew. On other platforms, start a local PostgreSQL server, create separate development and test databases, and point `DATABASE_URL` and `TEST_DATABASE_URL` at them. The test database name must end in `_test`. Open **http://127.0.0.1:8000** to use the app.
+The setup script uses PostgreSQL 16 installed through Homebrew. On other platforms, start a local PostgreSQL server, create separate development and test databases, and point `DATABASE_URL` and `TEST_DATABASE_URL` at them. The test database name must end in `_test`. Set independent random values of at least 32 bytes for the two secrets. Open **http://127.0.0.1:8000** and create an account. See the [Phase 3 authentication handoff](docs/member-3-phase-3-auth.md) for request examples and CORS configuration.
 
 Run existing automated checks with:
 
@@ -91,7 +95,7 @@ Render is already connected to `main` and automatically deploys new commits.
 
 For this branch, set `DATABASE_URL` and apply `alembic upgrade head` before startup. The [Member 3 RDS guide](docs/member-3-rds-setup.md) covers the network, database roles, and certificate verification. The [Phase 1 audit and contracts](docs/member-3-phase-1.md) describe the remaining integration work.
 
-**Security warning:** The current public prototype endpoints are unauthenticated and may expose or modify shared demonstration cases. Do not connect a personal Gmail account, private financial emails or real customer data to this deployment until access control, OAuth state handling and user isolation are implemented.
+This branch protects its API routes with account or scheduler credentials. The deployed service on `main` uses a separate revision. Use synthetic Gmail fixtures until the team's Gate 1 checks pass and the live mailbox integration is reviewed.
 
 ## Status
 

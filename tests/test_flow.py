@@ -1,12 +1,12 @@
 """Lifecycle checks against an explicitly isolated PostgreSQL test database."""
 
-import database_test_support  # noqa: F401 - sets and validates TEST_DATABASE_URL before app import
+from auth_test_support import bearer, delete_account, new_account
 import unittest
 
 from fastapi.testclient import TestClient
 
 from backend.db import health_check
-from backend.main import TRACE, app
+from backend.main import app
 
 
 class LifeAnchorFlow(unittest.TestCase):
@@ -15,17 +15,13 @@ class LifeAnchorFlow(unittest.TestCase):
         cls.client = TestClient(app)
         if not health_check()["ok"]:
             raise RuntimeError("TEST_DATABASE_URL is not reachable")
-        result = cls.client.post("/api/demo/reset")
-        if result.status_code != 200:
-            raise RuntimeError(f"PostgreSQL fixture reset failed: {result.text}")
 
     def setUp(self):
         self.client = type(self).client
-        self.client.post("/api/demo/reset")
-        TRACE.clear()
-
-    def tearDown(self):
-        self.client.post("/api/demo/reset")
+        _, account = new_account(self.client)
+        self.client.headers.update(bearer(account))
+        self.addCleanup(delete_account, account)
+        self.addCleanup(self.client.headers.pop, "Authorization")
 
     def test_refund_lifecycle_and_approval(self):
         response = self.client.post("/api/demo/discover")

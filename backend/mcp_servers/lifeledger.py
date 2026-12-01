@@ -12,11 +12,10 @@ from backend.db import (
     Case,
     DraftApproval,
     EvidenceItem,
-    FollowupJob,
     McpToolLog,
+    OwnershipError,
     User,
-    default_demo_user_id,
-    get_session_factory,
+    owned_case,
     transaction,
 )
 
@@ -57,7 +56,8 @@ def _major_amount(amount_minor, currency):
 
 def _case_dict(session, item: Case) -> dict:
     evidence = session.scalars(
-        select(EvidenceItem).where(EvidenceItem.case_id == item.id).order_by(EvidenceItem.created_at)
+        select(EvidenceItem).where(EvidenceItem.case_id == item.id, EvidenceItem.user_id == item.user_id)
+        .order_by(EvidenceItem.created_at)
     ).all()
     status = "resolved" if item.status == "user_confirmed_resolved" else item.status
     return {
@@ -93,33 +93,10 @@ def _case_dict(session, item: Case) -> dict:
     }
 
 
-def _find_case(session, case_ref: str, user_id: uuid.UUID) -> Case:
-    item = session.scalar(select(Case).where(Case.case_ref == case_ref, Case.user_id == user_id))
-    if item is None:
-        raise ValueError("Case not found")
-    return item
-
-
 def _event(item: Case, label: str, detail: str) -> None:
     timeline = list(item.timeline or [])
     timeline.append({"time": now().isoformat(), "label": label, "detail": detail})
     item.timeline = timeline
-
-
-def _ensure_user(session) -> User:
-    user_id = default_demo_user_id()
-    user = session.get(User, user_id)
-    if user is None:
-        user = User(
-            id=user_id,
-            email="fixture-demo@lifeanchor.invalid",
-            email_normalized="fixture-demo@lifeanchor.invalid",
-            password_hash="!disabled-fixture-owner!",
-            is_active=False,
-        )
-        session.add(user)
-        session.flush()
-    return user
 
 
 def _record_log(session, tool_name, user_id, case_id=None, status="ok", summary=None):
@@ -136,18 +113,25 @@ def _record_log(session, tool_name, user_id, case_id=None, status="ok", summary=
     )
 
 
-def execute(name, args):
+def execute(name, args, user_id):
     """Execute a legacy LifeLedger tool and persist its result atomically."""
     with transaction() as session:
-        user = _ensure_user(session)
-        user_id = user.id
+        user = session.get(User, user_id)
+        if user is None or not user.is_active:
+            raise OwnershipError(401)
 
         if name == "get_cases":
             cases = session.scalars(
                 select(Case).where(Case.user_id == user_id).order_by(Case.created_at.desc())
             ).all()
-            approvals = session.scalars(
-                select(DraftApproval).where(DraftApproval.user_id == user_id).order_by(DraftApproval.created_at.desc())
+            approvals = session.execute(
+                select(DraftApproval, Case.case_ref)
+                .join(Case, (Case.id == DraftApproval.case_id) & (Case.user_id == DraftApproval.user_id))
+                .where(DraftApproval.user_id == user_id).order_by(DraftApproval.created_at.desc())
+            )
+            traces = session.scalars(
+                select(McpToolLog).where(McpToolLog.user_id == user_id)
+                .order_by(McpToolLog.created_at.desc()).limit(40)
             ).all()
             _record_log(session, name, user_id, summary={"case_count": len(cases)})
             return {
@@ -155,12 +139,15 @@ def execute(name, args):
                 "actions": [
                     {
                         "id": item.approval_ref,
-                        "case_id": session.get(Case, item.case_id).case_ref,
+                        "case_id": case_ref,
                         "body": item.draft_text,
                         "status": item.status,
                     }
-                    for item in approvals
+                    for item, case_ref in approvals
                 ],
+                "trace": [{"at": log.created_at.isoformat(), "server": log.server_name,
+                           "tool": log.tool_name, "status": log.status,
+                           "fixture": log.source_mode == "fixture_demo"} for log in traces],
             }
 
         if name == "create_life_case":
@@ -199,18 +186,17 @@ def execute(name, args):
             return {"case_id": item.case_ref, "status": item.status}
 
         if name == "reset_demo":
-            # Demo reset is deliberately scoped to the fixture owner. Its audit
-            # rows are removed with fixture data; production logs are not reset.
-            session.execute(delete(McpToolLog).where(McpToolLog.user_id == user_id))
-            session.execute(delete(FollowupJob).where(FollowupJob.user_id == user_id))
-            session.execute(delete(EvidenceItem).where(EvidenceItem.user_id == user_id))
-            session.execute(delete(DraftApproval).where(DraftApproval.user_id == user_id))
-            session.execute(delete(Case).where(Case.user_id == user_id))
+            # Foreign keys cascade to records belonging to these fixture cases.
+            session.execute(delete(Case).where(Case.user_id == user_id, Case.source_type == "Gmail fixture"))
             _record_log(session, name, user_id, summary={"reset": True})
             return {"reset": True}
 
         case_ref = args.get("case_id")
-        item = _find_case(session, case_ref, user_id)
+        item = owned_case(session, case_ref, user_id, lock=name != "get_case")
+
+        if name == "get_case":
+            _record_log(session, name, user_id, item.id)
+            return {"case": _case_dict(session, item)}
 
         if name == "record_followup_check":
             email = args.get("email")
@@ -238,7 +224,12 @@ def execute(name, args):
                         currency=item.currency,
                         event_at=now(),
                     )
-                    session.add(evidence)
+                    exists = session.scalar(select(EvidenceItem.id).where(
+                        EvidenceItem.case_id == item.id, EvidenceItem.user_id == user_id,
+                        EvidenceItem.source_mode == "fixture_demo", EvidenceItem.source_ref == evidence.source_ref,
+                    ))
+                    if exists is None:
+                        session.add(evidence)
                     result = "Merchant reports refund issued; ask user to confirm bank receipt."
             _event(item, "Follow-up checked", result)
             session.flush()
@@ -273,7 +264,10 @@ def execute(name, args):
                 )
             )
             if approval is None:
-                raise ValueError("Action not found")
+                owner = session.scalar(select(DraftApproval.user_id).where(
+                    DraftApproval.approval_ref == args["action_id"],
+                ))
+                raise OwnershipError(403 if owner is not None and owner != user_id else 404)
             decision = args.get("decision")
             if decision not in ("approve", "reject"):
                 raise ValueError("Invalid decision")
@@ -291,7 +285,8 @@ def execute(name, args):
 
         if name == "verify_completion":
             has_evidence = session.scalar(
-                select(EvidenceItem.id).where(EvidenceItem.case_id == item.id).limit(1)
+                select(EvidenceItem.id).where(EvidenceItem.case_id == item.id, EvidenceItem.user_id == user_id)
+                .limit(1)
             )
             if not has_evidence:
                 _record_log(session, name, user_id, item.id, summary={"verified": False})
@@ -313,6 +308,7 @@ def execute(name, args):
 
 NAMES = [
     "get_cases",
+    "get_case",
     "create_life_case",
     "record_followup_check",
     "prepare_followup_draft",
@@ -347,22 +343,33 @@ def respond(message):
             }
         elif method == "tools/call":
             params = message.get("params", {})
-            payload = execute(params.get("name"), params.get("arguments", {}))
+            actor = params.get("_meta", {}).get("lifeanchor/actor_id")
+            try:
+                user_id = uuid.UUID(actor)
+            except (AttributeError, TypeError, ValueError):
+                raise OwnershipError(401) from None
+            payload = execute(params.get("name"), params.get("arguments", {}), user_id)
             result = {"content": [{"type": "text", "text": json.dumps(payload)}]}
         else:
             raise ValueError("Unknown MCP method")
         print(json.dumps({"jsonrpc": "2.0", "id": message_id, "result": result}), flush=True)
-    except Exception as exc:
-        print(
-            json.dumps(
-                {"jsonrpc": "2.0", "id": message_id, "error": {"code": -32000, "message": str(exc)}}
-            ),
-            flush=True,
-        )
-
-
-for line in sys.stdin:
-    try:
-        respond(json.loads(line))
+    except OwnershipError as exc:
+        code = {401: -32001, 403: -32003, 404: -32004}[exc.status_code]
+        print_error(message_id, code, "Access denied or resource unavailable.")
+    except (ValueError, KeyError):
+        print_error(message_id, -32602, "Invalid tool request.")
     except Exception:
-        pass
+        print_error(message_id, -32000, "LifeLedger request failed.")
+
+
+def print_error(message_id, code, message):
+    print(json.dumps({"jsonrpc": "2.0", "id": message_id,
+                      "error": {"code": code, "message": message}}), flush=True)
+
+
+if __name__ == "__main__":
+    for line in sys.stdin:
+        try:
+            respond(json.loads(line))
+        except (ValueError, AttributeError):
+            continue

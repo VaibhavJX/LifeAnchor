@@ -157,7 +157,7 @@ Indexes: `(user_id, created_at DESC)`, `(case_id, created_at DESC)`, `(request_i
 - `POST /api/auth/login` — `{email,password}` → `200` with the same token envelope. Use generic `401 invalid_credentials` for unknown email and wrong password.
 - All case/evidence/approval/manual-follow-up/audio routes require `Authorization: Bearer <JWT>`. JWT subject is the user UUID; validate signature, issuer, audience, expiry, and active user.
 - Internal scheduler route uses **only** `X-Service-Token`; it must not accept an end-user JWT as a substitute. Compare secrets in constant time. Missing/invalid token → `401`.
-- Error envelope: `{ "error": { "code": "stable_code", "message": "safe message", "request_id": "..." } }`. `401` unauthenticated; `403` authenticated but forbidden; `404` unknown/not-owned case (use 404 for case ownership to avoid existence leaks); `409` idempotency/state conflict; `422` validation; `429` rate limited.
+- Error envelope: `{ "error": { "code": "stable_code", "message": "safe message", "request_id": "..." } }`. Phase 3 clarified the resource status codes. Use `401` for invalid credentials, `403` for another user's resource, `404` for an unknown resource, `409` for a conflict, `422` for validation, and `429` for rate limiting where configured.
 - All times are ISO-8601 UTC. Responses contain no OAuth/service/JWT secrets or raw bank email body. Every action/log query is scoped by authenticated `user_id`.
 
 ### Case API

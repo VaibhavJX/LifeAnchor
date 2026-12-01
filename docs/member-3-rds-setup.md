@@ -63,4 +63,4 @@ No ignored SQLite database file was present in the inspected local source snapsh
 
 ## Deployment prerequisites
 
-Apply the migration with the migration role, then verify connectivity using the runtime role from the application network. The current app still uses a shared fixture owner. Complete API authentication and user isolation before connecting live Gmail or storing real user records. RDS provisioning requires separate authorization.
+Apply the migration with the migration role, then verify connectivity using the runtime role from the application network. See the [Phase 3 authentication handoff](member-3-phase-3-auth.md) for JWT setup and mailbox access requirements. RDS provisioning requires separate authorization.

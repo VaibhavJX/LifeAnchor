@@ -3,7 +3,7 @@
 <meta name="theme-color" content="#0b1220"><title>LifeAnchor — Follow through on what matters</title>
 <style>
 :root{color-scheme:dark;font:15px/1.5 Inter,ui-sans-serif,system-ui,-apple-system,Segoe UI,Arial;color:#e9eef9;background:#0b1120}
-*{box-sizing:border-box}body{margin:0}.layout{display:grid;grid-template-columns:240px minmax(0,1fr);min-height:100vh}
+*{box-sizing:border-box}[hidden]{display:none!important}body{margin:0}.layout{display:grid;grid-template-columns:240px minmax(0,1fr);min-height:100vh}
 aside{padding:28px 18px;border-right:1px solid #263247;background:#0c1627;display:flex;flex-direction:column;gap:24px}
 .brand{display:flex;align-items:center;gap:11px;font-size:23px;font-weight:800;letter-spacing:-.6px}
 .logo{width:36px;height:36px;display:grid;place-items:center;border-radius:12px;background:#5a8ff7;color:white}
@@ -51,8 +51,15 @@ footer{font-size:12px;color:#8c9fbb;padding:10px 0 30px}
 <h1>Don't just remind me.<br>Make sure it gets done.</h1>
 <p class="sub">Discover responsibilities, keep their context, follow up, and verify outcomes with evidence. Consequential actions stay under your control.</p></div>
 <span class="notice" id="mode">● Demo data · not live Gmail</span></div>
-<div class="actions"><button class="btn primary" id="discover">✦ Discover sample refund</button><button class="btn" id="reset">Reset demo</button></div>
 <p id="message" class="message" role="status"></p>
+<form class="panel" id="account" hidden>
+<h2>Sign in to LifeAnchor</h2>
+<label class="field">Email <input id="accountEmail" type="email" autocomplete="username" required></label>
+<label class="field">Password <input id="accountPassword" type="password" autocomplete="current-password" maxlength="128" required></label>
+<div class="actions"><button class="btn primary" type="submit" value="login">Sign in</button><button class="btn" type="submit" value="register">Create account</button></div>
+</form>
+<div id="workspace" hidden>
+<div class="actions"><button class="btn primary" id="discover">✦ Discover sample refund</button><button class="btn" id="reset">Reset demo</button><button class="btn" id="signOut" hidden>Sign out</button></div>
 <div class="grid"><div class="card"><div class="muted">Total cases</div><div class="metric" id="total">0</div></div>
 <div class="card"><div class="muted">Open / waiting</div><div class="metric" id="open">0</div></div>
 <div class="card"><div class="muted">Verified resolved</div><div class="metric" id="resolved">0</div></div></div>
@@ -71,21 +78,40 @@ footer{font-size:12px;color:#8c9fbb;padding:10px 0 30px}
 <div><b>3 · Plan</b><small>Choose the next action</small></div>
 <div><b>4 · Follow up</b><small>Check for new evidence</small></div>
 <div><b>5 · Verify</b><small>Close only with sufficient proof</small></div></div></div></section></div>
-<footer>Hackathon prototype only · Merchant refund issuance is not proof of bank receipt · No real email is sent.</footer>
+</div><footer>Hackathon prototype only · Merchant refund issuance is not proof of bank receipt · No real email is sent.</footer>
 </main></div>
 <script>
 const $=id=>document.getElementById(id);const KEY="lifeanchor-preview-v3";
-let backend=false,state={cases:[],actions:[],trace:[]},selected=null;
+let backend=false,accessToken=null,state={cases:[],actions:[],trace:[]},selected=null;
 const clean=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const time=()=>new Date().toLocaleString();
 function localLoad(){try{state=JSON.parse(localStorage.getItem(KEY))||state}catch{}}
 function persist(){if(!backend)localStorage.setItem(KEY,JSON.stringify(state))}
 function trace(server,tool){state.trace.unshift({at:time(),server,tool,status:"illustrative",fixture:true});state.trace=state.trace.slice(0,25)}
 function note(msg,err=false){$("message").textContent=msg;$("message").className="message"+(err?" error":"")}
-async function api(path,body){let r=await fetch(path,{method:body===undefined?"GET":"POST",
-headers:{"Content-Type":"application/json"},body:body===undefined?undefined:JSON.stringify(body)});
-if(!r.ok)throw Error((await r.json()).detail||"Action failed");return r.json()}
-async function refresh(){if(backend)state=await api("/api/state");else persist();render()}
+function clearSession(){accessToken=null;selected=null;state={cases:[],actions:[],trace:[]};$("newCase").reset();render()}
+async function api(path,body){
+const token=accessToken;
+const headers={"Content-Type":"application/json"};
+if(token&&!path.startsWith("/api/auth/"))headers.Authorization="Bearer "+token;
+const response=await fetch(path,{method:body===undefined?"GET":"POST",headers,
+body:body===undefined?undefined:JSON.stringify(body)});
+const data=await response.json();
+if(!response.ok){
+if(response.status===401&&token&&token===accessToken&&!path.startsWith("/api/auth/")){
+clearSession();throw Error("Your session expired. Sign in again.");
+}
+throw Error(data.error?.message||"Action failed");
+}
+return data;
+}
+async function refresh(){
+if(backend){
+const token=accessToken;
+if(token){const latest=await api("/api/state");if(token!==accessToken)return;state=latest;}
+}else persist();
+render();
+}
 function getCase(){return state.cases.find(c=>c.id===selected)}
 function addEvent(c,label,detail){c.timeline.push({time:time(),label,detail})}
 function createCase(obj){
@@ -93,7 +119,10 @@ const c={id:"LA-"+Math.random().toString(36).slice(2,9).toUpperCase(),category:"
 status:"open",evidence:[],timeline:[],source_ref:"User entered",user_confirmed:0,...obj};
 addEvent(c,"Case created","Responsibility stored for tracking");state.cases.unshift(c);trace("LifeLedger MCP (preview)","create_life_case");return c}
 function render(){
-$("mode").textContent=backend?"● Backend MCP connected · Gmail fixture":"● Browser-only demo · simulated";
+$("mode").textContent=backend?"● Gmail fixture · simulated":"● Browser-only demo · simulated";
+$("account").hidden=!backend||Boolean(accessToken);
+$("workspace").hidden=backend&&!accessToken;
+$("signOut").hidden=!backend;
 $("total").textContent=state.cases.length;
 $("open").textContent=state.cases.filter(c=>c.status!=="resolved").length;
 $("resolved").textContent=state.cases.filter(c=>c.status==="resolved").length;
@@ -173,7 +202,7 @@ trace("Gmail MCP (preview)","search_return_email");selected=c.id;note("Sample re
 }
 await refresh()
 }catch(e){note(e.message,true)}};
-$("reset").onclick=async()=>{if(!confirm("Reset demo cases and activity?"))return;
+$("reset").onclick=async()=>{if(!confirm(backend?"Remove your sample refund cases?":"Reset demo cases and activity?"))return;
 try{if(backend)await api("/api/demo/reset",{});else{state={cases:[],actions:[],trace:[]};selected=null}
 await refresh();note("Demo reset")}catch(e){note(e.message,true)}};
 $("newCase").onsubmit=async e=>{e.preventDefault();try{
@@ -183,6 +212,28 @@ else selected=createCase(obj).id;
 $("newCase").reset();await refresh();note("Case created")
 }catch(e){note(e.message,true)}};
 document.querySelectorAll(".nav").forEach(a=>a.onclick=()=>{document.querySelectorAll(".nav").forEach(x=>x.classList.remove("active"));a.classList.add("active")});
-(async()=>{try{const r=await api("/api/health");backend=Boolean(r.ok)}catch{backend=false;localLoad()}
-try{await refresh()}catch(e){backend=false;localLoad();render()}})();
+$("account").onsubmit=async event=>{
+event.preventDefault();
+const form=event.currentTarget;
+const buttons=Array.from(form.querySelectorAll("button"));
+const action=event.submitter?.value||"login";
+const password=$("accountPassword").value;
+if(action==="register"&&password.length<12){note("Use at least 12 characters for your password.",true);return;}
+buttons.forEach(button=>button.disabled=true);
+try{
+const result=await api("/api/auth/"+action,{email:$("accountEmail").value,password});
+form.reset();accessToken=result.access_token;render();note("");await refresh();
+}catch(error){note(error.message,true);}
+finally{buttons.forEach(button=>button.disabled=false);}
+};
+$("signOut").onclick=()=>{clearSession();note("Signed out.");};
+(async()=>{
+try{
+const response=await fetch("/api/health");
+backend=response.headers.has("X-Request-ID");
+if(backend&&!response.ok)note("The LifeAnchor service is temporarily unavailable.",true);
+}catch{}
+if(!backend)localLoad();
+render();
+})();
 </script></body></html>

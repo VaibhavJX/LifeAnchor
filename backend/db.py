@@ -248,6 +248,7 @@ def get_engine() -> Engine:
     url = _database_url()
     engine = create_engine(
         url,
+        hide_parameters=True,
         pool_pre_ping=True,
         pool_size=int(os.getenv("DB_POOL_SIZE", "5")),
         max_overflow=int(os.getenv("DB_MAX_OVERFLOW", "5")),
@@ -312,27 +313,15 @@ def dispose_engine() -> None:
     get_engine.cache_clear()
 
 
-def default_demo_user_id() -> uuid.UUID:
-    configured = os.getenv("LIFEANCHOR_DEMO_USER_ID")
-    return uuid.UUID(configured) if configured else uuid.uuid5(uuid.NAMESPACE_URL, "lifeanchor:fixture-demo-user")
+class OwnershipError(Exception):
+    def __init__(self, status_code: int):
+        self.status_code = status_code
 
 
-def ensure_demo_user(session: Session) -> User:
-    """Create a disabled owner row for the unauthenticated fixture prototype.
-
-    Authentication and user isolation are a later phase. This account cannot
-    log in and exists only to retain the current fixture UI while it migrates.
-    """
-    user_id = default_demo_user_id()
-    user = session.get(User, user_id)
-    if user is None:
-        user = User(
-            id=user_id,
-            email="fixture-demo@lifeanchor.invalid",
-            email_normalized="fixture-demo@lifeanchor.invalid",
-            password_hash="!disabled-fixture-owner!",
-            is_active=False,
-        )
-        session.add(user)
-        session.flush()
-    return user
+def owned_case(session: Session, case_ref: str, user_id: uuid.UUID, *, lock: bool = False) -> Case:
+    query = select(Case).where(Case.case_ref == case_ref, Case.user_id == user_id)
+    case = session.scalar(query.with_for_update() if lock else query)
+    if case is not None:
+        return case
+    exists = session.scalar(select(Case.id).where(Case.case_ref == case_ref))
+    raise OwnershipError(403 if exists is not None else 404)

@@ -1128,13 +1128,13 @@ nine-field envelope adapter is still required before Member 3 wires
 ## Phase 4 compatibility audit
 
 The real Member 2 fixture adapter produces the strict nine-field envelope for
-`mail-return-1042`. Missing optional text and contradictory provenance still
-fail the shared contract at `8e2ccb3`. Member 1 continues validating explicit
-source mode and string content, and now rejects `Reference: Order #1042` as
+`mail-return-1042`. At `52da139` the adapter normalizes missing optional text
+and rejects contradictory provenance. Member 1 continues validating explicit
+source mode and nonempty content and now rejects `Reference: Order #1042` as
 support for a transaction reference. The checked-in bank fixture lacks both
 independent linkage and trusted authentication.
 
-Member 3's persisted case and deterministic result at `950d6e0` work with the
+Member 3's persisted case and deterministic result at `27a864e` work with the
 Member 1 narrator and local draft. Its existing manual API uses a different Gmail
 transport shape and its own fixture evidence, explanation and draft templates.
 The exact prompt without an order remains unresolved and skips the mailbox
@@ -1143,5 +1143,6 @@ lookup. An authenticated, explicit order anchor is required by that route.
 [The Phase 4 audit](MEMBER1_PHASE4_INTEGRATION.md) records the tested commits,
 runtime test results, gate conditions, reproduction steps and team handoffs.
 Gate 1 is pending deployment verification. Gate 2 fails on the pinned combined
-implementation. The opt-in synthetic smoke covers the component flow and uses
-real Gemini without Gmail OAuth or a database.
+implementation at the HTTP transport and evidence wiring boundaries. The opt-in
+synthetic smoke covers the component flow and uses real Gemini without Gmail
+OAuth or a database.

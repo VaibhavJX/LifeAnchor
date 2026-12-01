@@ -167,7 +167,6 @@ class CrossMemberTests(TeamWorktrees):
         self.assertEqual(prepare_email(projected).body, RETURN_BODY)
         self.assertFalse(self.bridge.call_mcp("gmail_demo", "get_email_details", {"message_id": "missing"})["found"])
 
-    @unittest.expectedFailure  # M2 8e2ccb3: nullable optional text reaches the strict M1 envelope.
     def test_adapter_should_emit_empty_strings_for_absent_optional_text(self):
         raw = self.read_raw(RETURN_ID)["message"]
         projected = self.contract.to_gemini_email_envelope(raw | {"subject": None, "snippet": ""})
@@ -177,25 +176,27 @@ class CrossMemberTests(TeamWorktrees):
         self.assertEqual(prepare_email(projected).body, "")
 
     def test_empty_content_and_conflicting_sender_are_rejected_by_m1(self):
-        projected = self.envelope(RETURN_ID)
-        for updates in ({"subject": "", "body": ""}, {"sender_domain": "elsewhere.test"}):
-            with self.subTest(updates=updates), self.assertRaises(ai.AIInputValidationError):
-                ai.get_email_provenance(projected | updates)
+        raw = self.read_raw(RETURN_ID)["message"]
+        missing_content = self.contract.to_gemini_email_envelope(
+            raw | {"subject": None, "body": None, "body_text": None}
+        )
+        self.assertEqual((missing_content["subject"], missing_content["body"]), ("", ""))
+        conflicting_sender = self.contract.to_gemini_email_envelope(raw | {"sender_domain": "elsewhere.test"})
+        for envelope in (missing_content, conflicting_sender):
+            with self.assertRaises(ai.AIInputValidationError):
+                ai.get_email_provenance(envelope)
 
-    @unittest.expectedFailure  # M2 8e2ccb3: explicit live_gmail wins over simulated=True.
     def test_adapter_should_reject_conflicting_source_flags(self):
         raw = self.read_raw(RETURN_ID)["message"]
         with self.assertRaises(ValueError):
             self.contract.to_gemini_email_envelope(raw | {"source_mode": "live_gmail", "simulated": True})
 
-    @unittest.expectedFailure  # M2 8e2ccb3: outer and inner modes are mapped independently.
     def test_adapter_should_reject_inconsistent_wrapper_and_message_modes(self):
         raw = self.read_raw(RETURN_ID)
         raw["message"] = raw["message"] | {"source_mode": "live", "simulated": False}
         with self.assertRaises(ValueError):
             self.contract.adapt_gmail_result_for_gemini(raw)
 
-    @unittest.expectedFailure  # M2 8e2ccb3: a contradictory legacy mode is accepted and recast.
     def test_adapter_should_reject_legacy_live_with_simulated_true(self):
         raw = self.read_raw(RETURN_ID)["message"]
         with self.assertRaises(ValueError):

@@ -52,6 +52,7 @@ class Member3ApiTests(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, {
             "GMAIL_MODE": "demo", "LIFEANCHOR_GMAIL_MODE": "fixture", "PYTHONUTF8": "1",
             "LIFEANCHOR_INTENT_MODE": "fixture", "LIFEANCHOR_EVIDENCE_MODE": "fixture",
+            "S3_BUCKET": "", "ELEVENLABS_API_KEY": "",
         }))
         self.client = self.enterContext(self.client_type(self.main.app))
         _, self.account = self.support.new_account(self.client)

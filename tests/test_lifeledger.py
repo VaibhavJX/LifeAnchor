@@ -164,6 +164,44 @@ class LifeLedgerTests(unittest.TestCase):
         history = lifeledger("get_case", self.account, {"case_id": case_id})["case"]["timeline"]
         self.assertEqual(sum(event.get("kind") == "approval" for event in history), 1)
 
+    def test_demo_proofgap_retains_a_claim_after_an_unrelated_message(self):
+        discovered = self.client.post("/api/demo/discover", headers=self.auth, json={})
+        self.assertEqual(discovered.status_code, 200)
+        case_id = discovered.json()["case_id"]
+        check = "/api/demo/check"
+        receipt = "/api/demo/verify"
+
+        response = self.client.post(receipt, headers=self.auth, json={"case_id": case_id})
+        self.assertFalse(response.json()["verified"])
+        self.assertEqual(response.json()["proofgap"]["verification_status"], "RETURN_ACKNOWLEDGED")
+
+        response = self.client.post(check, headers=self.auth, json={"case_id": case_id, "scenario": "matching_issued"})
+        self.assertEqual(response.json()["proofgap"]["verification_status"], "CLAIMED_PROCESSING")
+        response = self.client.post(check, headers=self.auth, json={"case_id": case_id, "scenario": "wrong_order"})
+        proof = response.json()["proofgap"]
+        self.assertEqual(proof["verification_status"], "CLAIMED_PROCESSING")
+        self.assertEqual(proof["rejected_evidence"][0]["status"], "REJECTED_MATCH")
+        self.assertTrue(proof["simulated"])
+        self.assertFalse(proof["real_case_can_close"])
+
+        response = self.client.post(receipt, headers=self.auth, json={"case_id": case_id})
+        proof = response.json()["proofgap"]
+        self.assertEqual(proof["verification_status"], "USER_CONFIRMED_RESOLVED")
+        self.assertFalse(proof["real_case_can_close"])
+
+    def test_legacy_recorder_cannot_persist_a_direct_bank_decision(self):
+        case_id = self.create_case()
+        evidence_id = lifeledger("append_evidence", self.account, {
+            "case_id": case_id, "evidence": source(evidence_type="bank_credit_alert"),
+        })["evidence"]["evidence_id"]
+        with self.assertRaises(ToolError) as error:
+            lifeledger("record_verification_decision", self.account, {
+                "case_id": case_id, "decision": "CREDIT_CORROBORATED", "reason_code": "bank_claim",
+                "evidence_ids": [evidence_id],
+            })
+        self.assertEqual(error.exception.code, -32602)
+        self.assertEqual(lifeledger("get_case", self.account, {"case_id": case_id})["case"]["status"], "open")
+
 
 @contextmanager
 def running_application(port, env):

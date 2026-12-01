@@ -24,6 +24,20 @@ from backend.db import (
     owned_case,
     transaction,
 )
+from backend.proofgap.engine import (
+    CaseExpectation,
+    Evidence,
+    EvidenceFacts,
+    EvidenceKind,
+    EvidenceSource,
+    Money,
+    OwnerConfirmation,
+    SourceMode,
+    VerificationPolicy,
+    VerificationStatus,
+    normalize_money,
+    verify_refund,
+)
 
 _ZERO_DECIMAL_CURRENCIES = {
     "BIF", "CLP", "DJF", "GNF", "ISK", "JPY", "KMF", "KRW", "PYG", "RWF",
@@ -37,7 +51,6 @@ _DECISION_STATES = {
     "INSUFFICIENT_EVIDENCE": "insufficient_evidence",
     "DISCREPANCY_FLAGGED": "discrepancy_flagged",
     "REJECTED_MATCH": "rejected_match",
-    "CREDIT_CORROBORATED": "credit_corroborated",
 }
 
 CaseRef = Annotated[str, Field(min_length=1, max_length=40)]
@@ -108,7 +121,7 @@ class CaseStateArgs(CaseArgs):
 
 class VerificationArgs(CaseArgs):
     decision: Literal["RETURN_ACKNOWLEDGED", "CLAIMED_PROCESSING", "INSUFFICIENT_EVIDENCE",
-                      "DISCREPANCY_FLAGGED", "REJECTED_MATCH", "CREDIT_CORROBORATED"]
+                      "DISCREPANCY_FLAGGED", "REJECTED_MATCH"]
     reason_code: ReasonCode
     evidence_ids: list[uuid.UUID] = Field(default_factory=list, max_length=25)
 
@@ -306,6 +319,46 @@ def _decision_evidence(session, case, evidence_ids):
     return rows
 
 
+def _stored_money(amount_minor, currency):
+    try:
+        return Money(amount_minor, currency)
+    except ValueError:
+        return None
+
+
+def _fixture_proof(session, case, *, email=None, confirmed=False):
+    rows = session.scalars(select(EvidenceItem).where(
+        EvidenceItem.case_id == case.id, EvidenceItem.user_id == case.user_id,
+        EvidenceItem.source_mode == SourceMode.FIXTURE_DEMO.value,
+        EvidenceItem.evidence_type.in_(("return_accepted", "merchant_refund_claim")),
+    )).all()
+    mode = SourceMode.FIXTURE_DEMO
+    as_of = now()
+    evidence = [Evidence(
+        EvidenceFacts(EvidenceKind(row.evidence_type), order_id=row.order_id, transaction_ref=row.txn_ref,
+                      amount=_stored_money(row.amount_minor, row.currency), currency=row.currency,
+                      event_date=row.event_at.date() if row.event_at else None),
+        EvidenceSource(row.source_ref, mode, observed_at=row.created_at),
+    ) for row in rows]
+    if email is not None:
+        evidence.append(Evidence(
+            EvidenceFacts(EvidenceKind.MERCHANT_REFUND_CLAIM, order_id=email["order_id"],
+                          amount=email["amount"], currency="INR"),
+            EvidenceSource(email["id"], mode, observed_at=as_of),
+        ))
+    expectation = CaseExpectation(case.case_ref, str(case.user_id), case.order_id,
+                                  _stored_money(case.amount_minor, case.currency))
+    confirmation = (OwnerConfirmation(case.case_ref, str(case.user_id), as_of, authenticated=True, confirmed=True)
+                    if confirmed else None)
+    result = verify_refund(expectation, evidence, VerificationPolicy(mode, as_of), confirmation)
+    return result, {row.source_ref: row.id for row in rows}
+
+
+def _matched_ids(proof, evidence_ids):
+    return [evidence_ids[finding.source.source_ref] for finding in proof.matched_evidence
+            if finding.source and finding.source.source_ref in evidence_ids]
+
+
 def execute(name, args, user_id):
     """Run a LifeLedger tool for the authenticated backend actor."""
     args = TOOL_INPUTS[name].model_validate(args).model_dump()
@@ -427,8 +480,7 @@ def execute(name, args, user_id):
         if name == "record_verification_decision":
             decision = args["decision"]
             evidence = _decision_evidence(session, item, args["evidence_ids"])
-            required_type = {"RETURN_ACKNOWLEDGED": "return_accepted", "CLAIMED_PROCESSING": "merchant_refund_claim",
-                             "CREDIT_CORROBORATED": "bank_credit_alert"}.get(decision)
+            required_type = {"RETURN_ACKNOWLEDGED": "return_accepted", "CLAIMED_PROCESSING": "merchant_refund_claim"}.get(decision)
             if required_type and not any(row.evidence_type == required_type and row.source_mode in {"fixture_demo", "live_gmail"}
                                          for row in evidence):
                 raise ValueError("Decision requires evidence of the corresponding type")
@@ -457,30 +509,23 @@ def execute(name, args, user_id):
 
         if name == "record_followup_check":
             email = args["email"]
-            evidence_ids = []
-            if email is None:
-                decision, reason, status = "INSUFFICIENT_EVIDENCE", "no_fixture_match", "waiting"
-                result = "No new confirmation found. This does not prove the refund failed."
-            else:
-                amount_minor = email["amount"] * _minor_unit_scale(item.currency)
-                if email["order_id"] != item.order_id:
-                    decision, reason, status = "REJECTED_MATCH", "order_mismatch", "waiting"
-                    result = "Confirmation mismatch. Keep case open."
-                elif amount_minor != item.amount_minor:
-                    decision, reason, status = "DISCREPANCY_FLAGGED", "amount_mismatch", "waiting"
-                    result = "Confirmation mismatch. Keep case open."
-                else:
-                    evidence, _ = _append_evidence(session, item, {
-                        "evidence_type": "merchant_refund_claim", "source_mode": "fixture_demo",
-                        "source_ref": email["id"], "order_id": email["order_id"],
-                        "amount_minor": int(amount_minor), "currency": item.currency,
-                    })
-                    evidence_ids.append(evidence.id)
-                    decision, reason, status = "CLAIMED_PROCESSING", "merchant_issued", "awaiting_user_confirmation"
-                    result = "Merchant reports refund issued; ask user to confirm bank receipt."
-            _record_decision(item, decision, status, reason, evidence_ids)
+            proof, evidence_ids = _fixture_proof(session, item, email=email)
+            if email is not None and any(
+                finding.status == VerificationStatus.CLAIMED_PROCESSING and finding.source
+                and finding.source.source_ref == email["id"] for finding in proof.matched_evidence
+            ):
+                money = normalize_money(email["amount"], "INR")
+                row, _ = _append_evidence(session, item, {
+                    "evidence_type": "merchant_refund_claim", "source_mode": "fixture_demo",
+                    "source_ref": email["id"], "order_id": email["order_id"],
+                    "amount_minor": money.minor_units, "currency": money.currency,
+                })
+                evidence_ids[row.source_ref] = row.id
+            decision = proof.verification_status
+            status = "awaiting_user_confirmation" if decision == VerificationStatus.CLAIMED_PROCESSING else "waiting"
+            _record_decision(item, decision.value, status, proof.reasons[0], _matched_ids(proof, evidence_ids))
             _record_log(session, name, user_id, item.id, summary={"status": item.status}, source_mode="fixture_demo")
-            return {"status": item.status, "message": result}
+            return {"status": item.status, "message": proof.residual_uncertainty, "proofgap": proof.to_dict()}
 
         if name == "prepare_followup_draft":
             action_ref = "ACT-" + uuid.uuid4().hex[:8].upper()
@@ -537,27 +582,18 @@ def execute(name, args, user_id):
             return {"status": approval.status, "sent": False}
 
         if name == "verify_completion":
-            matching_claim = None
-            if item.order_id is not None and item.amount_minor is not None and item.currency is not None:
-                matching_claim = session.scalar(select(EvidenceItem.id).where(
-                    EvidenceItem.case_id == item.id, EvidenceItem.user_id == user_id,
-                    EvidenceItem.evidence_type == "merchant_refund_claim",
-                    EvidenceItem.order_id == item.order_id, EvidenceItem.amount_minor == item.amount_minor,
-                    EvidenceItem.currency == item.currency,
-                    EvidenceItem.source_mode.in_(["fixture_demo", "live_gmail"]),
-                ).limit(1))
-            if matching_claim is None:
+            proof, evidence_ids = _fixture_proof(session, item, confirmed=args["user_confirmed"])
+            if proof.verification_status != VerificationStatus.USER_CONFIRMED_RESOLVED:
                 _record_log(session, name, user_id, item.id, summary={"verified": False})
-                return {"status": item.status, "verified": False, "reason": "No matching evidence"}
-            if not args["user_confirmed"]:
-                _record_log(session, name, user_id, item.id, summary={"verified": False})
-                return {"status": item.status, "verified": False, "reason": "User receipt confirmation needed"}
+                return {"status": item.status, "verified": False, "reason": proof.residual_uncertainty,
+                        "proofgap": proof.to_dict()}
             item.user_confirmed = True
-            _record_decision(item, "USER_CONFIRMED_RESOLVED", "user_confirmed_resolved",
-                             "owner_confirmed_receipt", [matching_claim])
+            _record_decision(item, proof.verification_status.value, "user_confirmed_resolved",
+                             proof.reasons[0], _matched_ids(proof, evidence_ids))
             _record_log(session, name, user_id, item.id, summary={"verified": True, "status": item.status})
             # Keep the existing MCP response shape for the current UI/tests.
-            return {"status": "resolved", "verification_status": item.status, "verified": True}
+            return {"status": "resolved", "verification_status": item.status, "verified": True,
+                    "proofgap": proof.to_dict()}
 
         raise ValueError("Tool not found")
 

@@ -7,7 +7,7 @@ import re
 from email.utils import parseaddr
 from typing import Any, Literal, Mapping
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictStr, model_validator
 
 GMAIL_READONLY_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
 LIFEANCHOR_GMAIL_MODE_ENV = "LIFEANCHOR_GMAIL_MODE"
@@ -149,30 +149,66 @@ def extract_sender_domain(from_header: str | None) -> str | None:
     return domain
 
 
-def _nonblank_or_none(value: Any) -> str | None:
-    if not isinstance(value, str):
+def _nonblank_or_none(value: Any, *, field_name: str = "field") -> str | None:
+    if value is None:
         return None
+    if not isinstance(value, str):
+        raise ValueError(f"{field_name} must be a string or null")
+    if any(ord(c) < 32 and c not in "\n\r\t" for c in value):
+        raise ValueError(f"{field_name} contains invalid control characters")
     return value if value.strip() else None
+
+
+def _text_or_empty(value: Any, *, field_name: str) -> str:
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise ValueError(f"{field_name} must be a string or null")
+    if any(ord(c) < 32 and c not in "\n\r\t" for c in value):
+        raise ValueError(f"{field_name} contains invalid control characters")
+    return value
+
+
+def _validate_source_mode_consistency(source_mode: str, simulated: Any) -> None:
+    if not isinstance(simulated, bool):
+        raise ValueError("simulated must be a boolean")
+    if source_mode in ("fixture", "fixture_demo") and not simulated:
+        raise ValueError(
+            f"Conflicting source_mode='{source_mode}' and simulated=False: "
+            "fixture evidence must be marked simulated=True"
+        )
+    if source_mode in ("live", "live_gmail") and simulated:
+        raise ValueError(
+            f"Conflicting source_mode='{source_mode}' and simulated=True: "
+            "live Gmail evidence must not be marked simulated=True"
+        )
 
 
 def to_gemini_source_mode(
     source_mode: str | None,
     *,
-    simulated: bool | None = None,
+    simulated: Any = None,
 ) -> Literal["fixture_demo", "live_gmail"]:
     """Map internal source_mode/simulated flags to Member 1's source_mode labels."""
-    if source_mode == "live_gmail":
-        return "live_gmail"
-    if source_mode == "fixture_demo":
+    if simulated is not None and not isinstance(simulated, bool):
+        raise ValueError("simulated must be a boolean")
+
+    if source_mode in ("fixture", "fixture_demo"):
+        if simulated is False:
+            _validate_source_mode_consistency(source_mode, simulated)
         return "fixture_demo"
-    if source_mode == "live" and simulated is not True:
+
+    if source_mode in ("live", "live_gmail"):
+        if simulated is True:
+            _validate_source_mode_consistency(source_mode, simulated)
         return "live_gmail"
-    if source_mode == "fixture":
-        return "fixture_demo"
-    if simulated is False:
-        return "live_gmail"
-    if simulated is True:
-        return "fixture_demo"
+
+    if source_mode is None:
+        if simulated is True:
+            return "fixture_demo"
+        if simulated is False:
+            return "live_gmail"
+
     raise ValueError(f"Unsupported source_mode: {source_mode!r}")
 
 
@@ -212,12 +248,13 @@ class NormalizedEmail(BaseModel):
 
     @model_validator(mode="after")
     def _populate_derived_contract_fields(self) -> "NormalizedEmail":
+        _validate_source_mode_consistency(self.source_mode, self.simulated)
         if not self.message_id:
             self.message_id = self.id
         if self.sender_domain is None:
             self.sender_domain = extract_sender_domain(self.sender)
         if self.body is None:
-            self.body = _nonblank_or_none(self.body_text)
+            self.body = _nonblank_or_none(self.body_text, field_name="body_text")
         if self.authentication_results is not None and not self.authentication_results.strip():
             self.authentication_results = None
         return self
@@ -228,14 +265,14 @@ class GeminiEmailEnvelope(BaseModel):
 
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
-    message_id: str
-    sender: str | None = Field(default=None, alias="from")
-    sender_domain: str | None = None
-    subject: str | None = None
-    date: str | None = None
-    snippet: str | None = None
-    body: str | None = None
-    authentication_results: str | None = None
+    message_id: StrictStr
+    sender: StrictStr | None = Field(default=None, alias="from")
+    sender_domain: StrictStr | None = None
+    subject: StrictStr = ""
+    date: StrictStr | None = None
+    snippet: StrictStr = ""
+    body: StrictStr = ""
+    authentication_results: StrictStr | dict[str, Any] | None = None
     source_mode: Literal["fixture_demo", "live_gmail"]
 
 
@@ -243,33 +280,51 @@ def to_gemini_email_envelope(email: NormalizedEmail | Mapping[str, Any]) -> dict
     """Adapt a NormalizedEmail or Gmail MCP message dict into Member 1's 9-field payload."""
     data = email.model_dump(by_alias=True) if isinstance(email, NormalizedEmail) else dict(email)
 
-    raw_id = data.get("message_id") or data.get("id")
+    raw_id = data.get("message_id") if data.get("message_id") is not None else data.get("id")
     if not isinstance(raw_id, str) or not raw_id.strip():
         raise ValueError("Email envelope requires a non-empty id or message_id")
 
-    from_value = _nonblank_or_none(data.get("from") if "from" in data else data.get("sender"))
-    sender_domain = data.get("sender_domain")
-    if not isinstance(sender_domain, str) or not sender_domain.strip():
+    raw_from = data.get("from") if "from" in data else data.get("sender")
+    from_value = _nonblank_or_none(raw_from, field_name="from")
+
+    raw_domain = data.get("sender_domain")
+    if raw_domain is None:
+        sender_domain = extract_sender_domain(from_value)
+    elif not isinstance(raw_domain, str):
+        raise ValueError("sender_domain must be a string or null")
+    elif not raw_domain.strip():
         sender_domain = extract_sender_domain(from_value)
     else:
-        sender_domain = extract_sender_domain(f"@{sender_domain.strip()}")
+        sender_domain = extract_sender_domain(f"@{raw_domain.strip()}")
+        if sender_domain is None:
+            raise ValueError("Invalid sender_domain")
 
-    raw_body = data.get("body") if data.get("body") is not None else data.get("body_text")
+    raw_body = data.get("body") if "body" in data and data.get("body") is not None else data.get("body_text")
+
     raw_auth = data.get("authentication_results")
-    auth_results = raw_auth.strip() if isinstance(raw_auth, str) and raw_auth.strip() else None
+    if raw_auth is None:
+        auth_results: str | dict[str, Any] | None = None
+    elif isinstance(raw_auth, str):
+        auth_results = raw_auth.strip() or None
+    elif isinstance(raw_auth, dict):
+        auth_results = raw_auth
+    else:
+        raise ValueError("authentication_results must be a string, JSON object, or null")
+
+    raw_simulated = data["simulated"] if "simulated" in data else None
 
     envelope = GeminiEmailEnvelope(
         message_id=raw_id.strip(),
         sender=from_value,
         sender_domain=sender_domain,
-        subject=_nonblank_or_none(data.get("subject")),
-        date=_nonblank_or_none(data.get("date")),
-        snippet=_nonblank_or_none(data.get("snippet")),
-        body=_nonblank_or_none(raw_body),
+        subject=_text_or_empty(data.get("subject"), field_name="subject"),
+        date=_nonblank_or_none(data.get("date"), field_name="date"),
+        snippet=_text_or_empty(data.get("snippet"), field_name="snippet"),
+        body=_text_or_empty(raw_body, field_name="body"),
         authentication_results=auth_results,
         source_mode=to_gemini_source_mode(
             data.get("source_mode"),
-            simulated=data.get("simulated") if isinstance(data.get("simulated"), bool) else None,
+            simulated=raw_simulated,
         ),
     )
     return envelope.model_dump(by_alias=True)
@@ -278,20 +333,30 @@ def to_gemini_email_envelope(email: NormalizedEmail | Mapping[str, Any]) -> dict
 def adapt_gmail_result_for_gemini(result: Mapping[str, Any]) -> dict[str, Any]:
     """Adapt search_messages/get_message/get_thread responses for Member 1's Gemini layer."""
     adapted = dict(result)
+    expected_mode: Literal["fixture_demo", "live_gmail"] | None = None
     if "source_mode" in adapted or "simulated" in adapted:
-        adapted["source_mode"] = to_gemini_source_mode(
+        expected_mode = to_gemini_source_mode(
             adapted.get("source_mode"),
-            simulated=adapted.get("simulated") if isinstance(adapted.get("simulated"), bool) else None,
+            simulated=adapted.get("simulated") if "simulated" in adapted else None,
         )
+        adapted["source_mode"] = expected_mode
+
+    def _adapt_item(item: NormalizedEmail | Mapping[str, Any]) -> dict[str, Any]:
+        env = to_gemini_email_envelope(item)
+        if expected_mode is not None and env["source_mode"] != expected_mode:
+            raise ValueError(
+                f"Conflicting item source_mode '{env['source_mode']}' inside '{expected_mode}' result"
+            )
+        return env
 
     if isinstance(adapted.get("messages"), list):
-        adapted["messages"] = [to_gemini_email_envelope(item) for item in adapted["messages"]]
+        adapted["messages"] = [_adapt_item(item) for item in adapted["messages"]]
     if adapted.get("message") is not None:
-        adapted["message"] = to_gemini_email_envelope(adapted["message"])
+        adapted["message"] = _adapt_item(adapted["message"])
     if isinstance(adapted.get("thread"), Mapping):
         thread = dict(adapted["thread"])
         if isinstance(thread.get("messages"), list):
-            thread["messages"] = [to_gemini_email_envelope(item) for item in thread["messages"]]
+            thread["messages"] = [_adapt_item(item) for item in thread["messages"]]
         adapted["thread"] = thread
     return adapted
 
@@ -319,6 +384,11 @@ class SearchMessagesResult(BaseModel):
     source_mode: Literal["fixture", "live"]
     simulated: bool
 
+    @model_validator(mode="after")
+    def _validate_mode(self) -> "SearchMessagesResult":
+        _validate_source_mode_consistency(self.source_mode, self.simulated)
+        return self
+
 
 class GetMessageResult(BaseModel):
     """Canonical result payload for `get_message`."""
@@ -330,6 +400,11 @@ class GetMessageResult(BaseModel):
     source_mode: Literal["fixture", "live"]
     simulated: bool
 
+    @model_validator(mode="after")
+    def _validate_mode(self) -> "GetMessageResult":
+        _validate_source_mode_consistency(self.source_mode, self.simulated)
+        return self
+
 
 class GetThreadResult(BaseModel):
     """Canonical result payload for `get_thread`."""
@@ -340,6 +415,11 @@ class GetThreadResult(BaseModel):
     thread: NormalizedThread | None = None
     source_mode: Literal["fixture", "live"]
     simulated: bool
+
+    @model_validator(mode="after")
+    def _validate_mode(self) -> "GetThreadResult":
+        _validate_source_mode_consistency(self.source_mode, self.simulated)
+        return self
 
 
 def is_readonly_gmail_tool(name: str | None) -> bool:

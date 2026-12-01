@@ -110,7 +110,7 @@ Fetch all messages in a conversation thread in chronological order.
 | `source_mode` | `"fixture" \| "live"` | Origin of the record (`GeminiEmailEnvelope` maps these to `"fixture_demo"` / `"live_gmail"`). |
 | `simulated` | `bool` | `true` for synthetic fixtures, `false` for live Gmail data. |
 
-Use `to_gemini_email_envelope(email)` or `adapt_gmail_result_for_gemini(result)` from [`backend/gmail_contract.py`](../backend/gmail_contract.py) to project any `NormalizedEmail` or MCP result to Member 1's strict 9-field Gemini payload (`message_id`, `from`, `sender_domain`, `subject`, `date`, `snippet`, `body`, `authentication_results`, `source_mode`) with explicit `null` for unavailable fields and `"fixture_demo"` / `"live_gmail"` source labels.
+Use `to_gemini_email_envelope(email)` or `adapt_gmail_result_for_gemini(result)` from [`backend/gmail_contract.py`](../backend/gmail_contract.py) to project any `NormalizedEmail` or MCP result to Member 1's strict 9-field Gemini payload (`message_id`, `from`, `sender_domain`, `subject`, `date`, `snippet`, `body`, `authentication_results`, `source_mode`). Missing `subject`, `snippet`, and `body` values normalize to `""` to satisfy `prepare_email()`; `from`, `sender_domain`, `date`, and `authentication_results` remain `null` when unavailable; and conflicting `source_mode`/`simulated` combinations are rejected.
 
 ---
 

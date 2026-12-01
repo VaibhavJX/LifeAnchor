@@ -3,11 +3,17 @@
 from __future__ import annotations
 
 import base64
+import importlib
 import os
+import subprocess
+import sys
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 import httpx
+from pydantic import ValidationError
 
 from backend.gmail_contract import (
     CANONICAL_GMAIL_TOOLS,
@@ -18,10 +24,12 @@ from backend.gmail_contract import (
     GeminiEmailEnvelope,
     GetMessageResult,
     GetThreadResult,
+    NormalizedEmail,
     SearchMessagesResult,
     adapt_gmail_result_for_gemini,
     extract_sender_domain,
     to_gemini_email_envelope,
+    to_gemini_source_mode,
 )
 from backend.mcp_bridge import (
     MCPReadOnlyViolationError,
@@ -314,16 +322,16 @@ class GmailMember1ContractAdapterTests(unittest.TestCase):
         self.assertEqual(env_with["authentication_results"], "mx.google.com; dkim=pass; spf=pass")
         self.assertEqual(env_with["source_mode"], "live_gmail")
 
-        # Unavailable headers/body/auth must be explicit None (JSON null), never fabricated
+        # Missing subject/snippet/body normalize to "", while date/sender_domain/auth remain None
         adapted_without = adapt_gmail_result_for_gemini(without_auth)
         env_without = adapted_without["message"]
         self.assertEqual(set(env_without.keys()), self.EXPECTED_GEMINI_FIELDS)
         self.assertEqual(env_without["message_id"], "msg-no-auth")
         self.assertIsNone(env_without["sender_domain"])
-        self.assertIsNone(env_without["subject"])
+        self.assertEqual(env_without["subject"], "")
         self.assertIsNone(env_without["date"])
-        self.assertIsNone(env_without["snippet"])
-        self.assertIsNone(env_without["body"])
+        self.assertEqual(env_without["snippet"], "")
+        self.assertEqual(env_without["body"], "")
         self.assertIsNone(env_without["authentication_results"])
         self.assertEqual(env_without["source_mode"], "live_gmail")
 
@@ -333,6 +341,237 @@ class GmailMember1ContractAdapterTests(unittest.TestCase):
         )
         self.assertEqual(set(fix_env.keys()), set(env_with.keys()))
         self.assertEqual(fix_env["source_mode"], "fixture_demo")
+
+    def test_missing_subject_snippet_body_normalize_to_empty_and_invalid_rejected(self):
+        env = to_gemini_email_envelope(
+            {
+                "id": "msg-missing-texts",
+                "from": "returns@example-store.test",
+                "subject": None,
+                "snippet": None,
+                "body": None,
+                "source_mode": "fixture",
+                "simulated": True,
+            }
+        )
+        self.assertEqual(env["subject"], "")
+        self.assertEqual(env["snippet"], "")
+        self.assertEqual(env["body"], "")
+        self.assertIsNone(env["date"])
+        self.assertIsNone(env["authentication_results"])
+
+        invalid_cases = [
+            {"subject": 123},
+            {"snippet": ["bad"]},
+            {"body": {"bad": 1}},
+            {"subject": "bad\x00subject"},
+            {"body": "bad\x07body"},
+            {"from": 999},
+            {"sender_domain": "not a domain"},
+            {"authentication_results": 42},
+        ]
+        for bad_fields in invalid_cases:
+            with self.subTest(bad_fields=bad_fields):
+                payload = {
+                    "id": "msg-invalid",
+                    "from": "returns@example-store.test",
+                    "subject": "ok",
+                    "snippet": "ok",
+                    "body": "ok",
+                    "source_mode": "fixture",
+                    "simulated": True,
+                    **bad_fields,
+                }
+                with self.assertRaises(ValueError):
+                    to_gemini_email_envelope(payload)
+
+    def test_source_mode_and_simulated_valid_and_conflicting_combinations(self):
+        for mode, sim, expected in (
+            ("fixture", True, "fixture_demo"),
+            ("fixture_demo", True, "fixture_demo"),
+            ("fixture", None, "fixture_demo"),
+            (None, True, "fixture_demo"),
+            ("live", False, "live_gmail"),
+            ("live_gmail", False, "live_gmail"),
+            ("live", None, "live_gmail"),
+            (None, False, "live_gmail"),
+        ):
+            with self.subTest(mode=mode, simulated=sim):
+                self.assertEqual(to_gemini_source_mode(mode, simulated=sim), expected)
+
+        for bad_mode, bad_sim in (
+            ("fixture", False),
+            ("fixture_demo", False),
+            ("live", True),
+            ("live_gmail", True),
+            ("fixture", "true"),
+            ("unknown", True),
+            (None, None),
+        ):
+            with self.subTest(bad_mode=bad_mode, bad_sim=bad_sim):
+                with self.assertRaises(ValueError):
+                    to_gemini_source_mode(bad_mode, simulated=bad_sim)
+                with self.assertRaises(ValueError):
+                    to_gemini_email_envelope(
+                        {
+                            "id": "msg-conflict",
+                            "subject": "Test",
+                            "body": "Test",
+                            "source_mode": bad_mode,
+                            "simulated": bad_sim,
+                        }
+                    )
+
+        # Pydantic models also reject conflicting source_mode/simulated combinations
+        for bad_mode, bad_sim in (("fixture", False), ("live", True)):
+            with self.assertRaises(ValidationError):
+                NormalizedEmail.model_validate(
+                    {
+                        "id": "msg-1",
+                        "thread_id": "thr-1",
+                        "from": "returns@example-store.test",
+                        "source_mode": bad_mode,
+                        "simulated": bad_sim,
+                    }
+                )
+            with self.assertRaises(ValidationError):
+                SearchMessagesResult(
+                    query="",
+                    messages=[],
+                    result_size_estimate=0,
+                    source_mode=bad_mode,
+                    simulated=bad_sim,
+                )
+
+        # Result wrapper cannot mix fixture outer mode with live inner item
+        with self.assertRaises(ValueError):
+            adapt_gmail_result_for_gemini(
+                {
+                    "source_mode": "fixture",
+                    "simulated": True,
+                    "messages": [
+                        {
+                            "id": "msg-1",
+                            "subject": "Refund",
+                            "body": "Refund body",
+                            "source_mode": "live",
+                            "simulated": False,
+                        }
+                    ],
+                }
+            )
+
+    def test_adapter_output_accepted_by_member1_prepare_email(self):
+        try:
+            from backend.ai.email_envelope import EnvelopeError, prepare_email
+        except ImportError:
+            repo_root = Path(__file__).resolve().parents[1]
+            schemas_proc = subprocess.run(
+                ["git", "show", "origin/feat/m1-gemini-voice:backend/ai/schemas.py"],
+                cwd=repo_root,
+                text=True,
+                capture_output=True,
+            )
+            envelope_proc = subprocess.run(
+                ["git", "show", "origin/feat/m1-gemini-voice:backend/ai/email_envelope.py"],
+                cwd=repo_root,
+                text=True,
+                capture_output=True,
+            )
+            if schemas_proc.returncode != 0 or envelope_proc.returncode != 0:
+                self.skipTest("Member 1 backend/ai/email_envelope.py unavailable locally")
+
+            with tempfile.TemporaryDirectory() as tmpdir:
+                pkg = Path(tmpdir) / "m1_ai_pkg"
+                pkg.mkdir()
+                (pkg / "__init__.py").write_text("", encoding="utf-8")
+                (pkg / "schemas.py").write_text(schemas_proc.stdout, encoding="utf-8")
+                (pkg / "email_envelope.py").write_text(envelope_proc.stdout, encoding="utf-8")
+                sys.path.insert(0, tmpdir)
+                try:
+                    mod = importlib.import_module("m1_ai_pkg.email_envelope")
+                    prepare_email = mod.prepare_email
+                    EnvelopeError = mod.EnvelopeError
+                    self._assert_prepare_email_compatibility(prepare_email, EnvelopeError)
+                finally:
+                    sys.path.remove(tmpdir)
+                    for name in list(sys.modules):
+                        if name == "m1_ai_pkg" or name.startswith("m1_ai_pkg."):
+                            del sys.modules[name]
+            return
+
+        self._assert_prepare_email_compatibility(prepare_email, EnvelopeError)
+
+    def _assert_prepare_email_compatibility(self, prepare_email, EnvelopeError):
+        # 1. All 5 synthetic fixtures via adapt_gmail_result_for_gemini
+        fix_search = call_mcp("gmail", "search_messages", {"query": "", "max_results": 5})
+        adapted_search = adapt_gmail_result_for_gemini(fix_search)
+        self.assertEqual(len(adapted_search["messages"]), 5)
+        for item in adapted_search["messages"]:
+            prepared = prepare_email(item)
+            self.assertEqual(prepared.provenance.source_mode, "fixture_demo")
+            self.assertIsNone(prepared.provenance.authentication_results)
+            self.assertIsInstance(prepared.subject, str)
+            self.assertIsInstance(prepared.snippet, str)
+            self.assertIsInstance(prepared.body, str)
+
+        # 2. Mocked live email with missing snippet & body (None -> "") + present subject
+        live_minimal = to_gemini_email_envelope(
+            {
+                "id": "live-min-1",
+                "from": "Example Store <billing@example-store.test>",
+                "subject": "Refund issued — Order #1042",
+                "date": "2026-11-20T14:30:00Z",
+                "snippet": None,
+                "body": None,
+                "authentication_results": "mx.google.com; dkim=pass; spf=pass",
+                "source_mode": "live",
+                "simulated": False,
+            }
+        )
+        prepared_live = prepare_email(live_minimal)
+        self.assertEqual(prepared_live.snippet, "")
+        self.assertEqual(prepared_live.body, "")
+        self.assertEqual(prepared_live.sender_domain, "example-store.test")
+        self.assertEqual(prepared_live.provenance.source_mode, "live_gmail")
+        self.assertEqual(
+            prepared_live.provenance.authentication_results,
+            "mx.google.com; dkim=pass; spf=pass",
+        )
+
+        # 3. Missing authentication metadata in live email stays None in prepare_email()
+        live_no_auth = to_gemini_email_envelope(
+            {
+                "id": "live-no-auth-1",
+                "from": None,
+                "subject": "",
+                "snippet": None,
+                "body": "Refund processed for order #1042.",
+                "authentication_results": None,
+                "source_mode": "live",
+                "simulated": False,
+            }
+        )
+        prepared_no_auth = prepare_email(live_no_auth)
+        self.assertEqual(prepared_no_auth.subject, "")
+        self.assertEqual(prepared_no_auth.snippet, "")
+        self.assertIsNone(prepared_no_auth.sender_domain)
+        self.assertIsNone(prepared_no_auth.provenance.authentication_results)
+        self.assertEqual(prepared_no_auth.provenance.source_mode, "live_gmail")
+
+        # 4. Empty subject + empty body still rejected by prepare_email() itself
+        empty_both = to_gemini_email_envelope(
+            {
+                "id": "live-empty-1",
+                "subject": None,
+                "snippet": None,
+                "body": None,
+                "source_mode": "fixture",
+                "simulated": True,
+            }
+        )
+        with self.assertRaises(EnvelopeError):
+            prepare_email(empty_both)
 
     def test_sender_domain_extraction_handles_invalid_inputs_safely(self):
         self.assertEqual(extract_sender_domain("Alerts <alerts@demo-bank.test>"), "demo-bank.test")

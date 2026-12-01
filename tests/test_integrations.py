@@ -23,12 +23,18 @@ class IntegrationsAndGmailReadTests(unittest.TestCase):
         self.client.post("/api/cases/reset")
 
     def test_integrations_status_defaults_unconfigured(self):
-        with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("GMAIL_MODE", None)
-            os.environ.pop("GMAIL_ACCESS_TOKEN", None)
-            os.environ.pop("GMAIL_REFRESH_TOKEN", None)
-            os.environ.pop("ELEVENLABS_API_KEY", None)
-            os.environ.pop("N8N_WEBHOOK_URL", None)
+        with patch.dict(
+            os.environ,
+            {
+                "GMAIL_MODE": "",
+                "GMAIL_ACCESS_TOKEN": "",
+                "GMAIL_REFRESH_TOKEN": "",
+                "GMAIL_TOKEN_FILE": "__nonexistent_token__.json",
+                "ELEVENLABS_API_KEY": "",
+                "N8N_WEBHOOK_URL": "",
+            },
+            clear=False,
+        ):
             r = self.client.get("/api/integrations/status")
             self.assertEqual(r.status_code, 200)
             data = r.json()

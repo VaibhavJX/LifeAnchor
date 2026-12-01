@@ -102,7 +102,7 @@ def get_settings() -> Settings:
         os.environ.get("GMAIL_ACCESS_TOKEN")
         or (refresh_token and os.environ.get("GMAIL_CLIENT_ID") and os.environ.get("GMAIL_CLIENT_SECRET"))
     )
-    if raw_mode == "live" or (not raw_mode and live_ready):
+    if raw_mode == "live" or live_ready:
         mode = "live"
     else:
         mode = "unconfigured"

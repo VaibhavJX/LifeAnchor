@@ -222,7 +222,6 @@ def health() -> dict[str, Any]:
         "ok": True,
         "database_backend": "postgresql" if settings.database_url else "sqlite",
         "gmail_mode": settings.gmail_mode,
-        "gmail_simulated": settings.gmail_mode != "live",
         "integrations": {
             "gmail_read_configured": settings.gmail_live_configured,
             "elevenlabs_enabled": settings.elevenlabs_enabled,

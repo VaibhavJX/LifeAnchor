@@ -371,13 +371,14 @@ function render(){
   $("sideStatus").innerHTML=`<b>Runtime</b><br>Gmail: ${clean(gMode)}<br>DB: ${clean(dbMode)}<br>ElevenLabs: ${integ.elevenlabs_enabled?"On":"Off"} · n8n: ${integ.n8n_enabled?"On":"Off"}`;
 
   const cBtn=$("connectGmail");
-  if(integ.gmail_connected_email){cBtn.textContent="Disconnect Gmail";cBtn.disabled=false}
-  else{cBtn.textContent="Connect Gmail";cBtn.disabled=!integ.gmail_oauth_client_configured;if(!integ.gmail_oauth_client_configured)cBtn.title="Set GMAIL_CLIENT_ID and GMAIL_CLIENT_SECRET in .env"}
+  if(integ.gmail_connected_email){cBtn.textContent="Disconnect Google";cBtn.disabled=false}
+  else{cBtn.textContent="Connect Google";cBtn.disabled=!integ.gmail_oauth_client_configured;if(!integ.gmail_oauth_client_configured)cBtn.title="Set GMAIL_CLIENT_ID and GMAIL_CLIENT_SECRET in .env"}
   $("discover").disabled=!gmailLive;
   $("gmailSearchBtn").disabled=!gmailLive;
 
   $("integrationsStatus").innerHTML=
     `<div>Gmail MCP: <b>${clean(gmailLabel)}</b></div>`+
+    `<div>Google Calendar MCP: <b>${integ.google_calendar_configured?"Configured":"Needs Google re-auth or ICS/token"}</b></div>`+
     `<div>Database: <b>${clean(dbMode)}</b></div>`+
     `<div>ElevenLabs: <b>${integ.elevenlabs_enabled?"Attached":"Not attached"}</b></div>`+
     `<div>n8n: <b>${integ.n8n_enabled?"Attached":"Not attached"}</b></div>`;

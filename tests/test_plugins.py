@@ -103,6 +103,22 @@ class McpPluginsAndOrderingTests(unittest.TestCase):
         self.assertEqual(amz["count"], 1)
         self.assertEqual(amz["orders"][0]["id"], "AMZ-1")
 
+        # Also verify OAuth token fallback for Google Calendar API
+        cal_resp = MagicMock()
+        cal_resp.status_code = 200
+        cal_resp.raise_for_status = MagicMock()
+        cal_resp.json.return_value = {
+            "items": [
+                {"id": "gcal-1", "summary": "Doctor Follow-up", "start": {"date": "2026-12-20"}, "organizer": {"email": "clinic@example.com"}}
+            ]
+        }
+        mock_client.get.return_value = cal_resp
+        with patch.dict(os.environ, {"GOOGLE_CALENDAR_ICS_URL": "", "GOOGLE_CALENDAR_ACCESS_TOKEN": "", "GMAIL_ACCESS_TOKEN": "oauth-tok"}):
+            with patch("backend.mcp_servers.google_calendar.httpx.Client", return_value=mock_client):
+                oauth_cal = google_calendar.execute("list_events", {"max_results": 5})
+        self.assertEqual(oauth_cal["source"], "google_calendar")
+        self.assertEqual(oauth_cal["events"][0]["summary"], "Doctor Follow-up")
+
     def test_dynamic_custom_mcp_plugin_discovery_and_ai_sync(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)

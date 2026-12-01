@@ -41,7 +41,8 @@ TRACE: list[dict[str, Any]] = []
 OAUTH_STATES: set[str] = set()
 GMAIL_READONLY_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
 GMAIL_COMPOSE_SCOPE = "https://www.googleapis.com/auth/gmail.compose"
-GMAIL_SCOPES = f"{GMAIL_READONLY_SCOPE} {GMAIL_COMPOSE_SCOPE}"
+CALENDAR_READONLY_SCOPE = "https://www.googleapis.com/auth/calendar.readonly"
+GMAIL_SCOPES = f"{GMAIL_READONLY_SCOPE} {GMAIL_COMPOSE_SCOPE} {CALENDAR_READONLY_SCOPE}"
 
 
 def mcp(server: str, tool: str, args: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -209,6 +210,7 @@ def state() -> dict[str, Any]:
             "gmail_oauth_client_configured": settings.gmail_oauth_client_configured,
             "gmail_read_configured": settings.gmail_live_configured,
             "gmail_connected_email": settings.gmail_connected_email,
+            "google_calendar_configured": settings.google_calendar_configured,
             "elevenlabs_enabled": settings.elevenlabs_enabled,
             "n8n_enabled": settings.n8n_enabled,
         },
@@ -224,6 +226,7 @@ def health() -> dict[str, Any]:
         "gmail_mode": settings.gmail_mode,
         "integrations": {
             "gmail_read_configured": settings.gmail_live_configured,
+            "google_calendar_configured": settings.google_calendar_configured,
             "elevenlabs_enabled": settings.elevenlabs_enabled,
             "n8n_enabled": settings.n8n_enabled,
         },
@@ -239,6 +242,7 @@ def integrations_status() -> dict[str, Any]:
         "gmail_oauth_client_configured": settings.gmail_oauth_client_configured,
         "gmail_live_configured": settings.gmail_live_configured,
         "gmail_connected_email": settings.gmail_connected_email,
+        "google_calendar_configured": settings.google_calendar_configured,
         "elevenlabs_enabled": settings.elevenlabs_enabled,
         "n8n_enabled": settings.n8n_enabled,
     }

@@ -51,6 +51,7 @@ class Settings:
     gmail_redirect_uri: str
     gmail_token_file: Path
     gmail_connected_email: str | None
+    google_calendar_configured: bool
 
     # Optional ElevenLabs voice summary integration
     elevenlabs_api_key: str | None
@@ -96,6 +97,7 @@ def get_settings() -> Settings:
 
     refresh_token = os.environ.get("GMAIL_REFRESH_TOKEN") or token_data.get("refresh_token") or None
     connected_email = token_data.get("email") or None
+    token_scope = str(token_data.get("scope") or "")
 
     raw_mode = os.environ.get("GMAIL_MODE", "").strip().lower()
     live_ready = bool(
@@ -115,6 +117,12 @@ def get_settings() -> Settings:
             f"/{os.environ.get('PGDATABASE', 'lifeanchor')}"
         )
 
+    cal_configured = bool(
+        os.environ.get("GOOGLE_CALENDAR_ACCESS_TOKEN")
+        or os.environ.get("GOOGLE_CALENDAR_ICS_URL")
+        or (live_ready and "calendar.readonly" in token_scope)
+    )
+
     return Settings(
         database_url=db_url,
         gmail_mode=mode,
@@ -127,6 +135,7 @@ def get_settings() -> Settings:
         ),
         gmail_token_file=token_file,
         gmail_connected_email=connected_email,
+        google_calendar_configured=cal_configured,
         elevenlabs_api_key=os.environ.get("ELEVENLABS_API_KEY") or None,
         elevenlabs_voice_id=os.environ.get("ELEVENLABS_VOICE_ID", "21m00Tcm4TlvDq8ikWAM"),
         elevenlabs_model_id=os.environ.get("ELEVENLABS_MODEL_ID", "eleven_multilingual_v2"),

@@ -170,7 +170,10 @@ class IntegrationsAndGmailReadTests(unittest.TestCase):
                 self.assertEqual(start_resp.status_code, 307)
                 loc = start_resp.headers["location"]
                 qs = parse_qs(urlparse(loc).query)
-                self.assertEqual(qs["scope"][0], "https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.compose")
+                self.assertEqual(
+                    qs["scope"][0],
+                    "https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.compose https://www.googleapis.com/auth/calendar.readonly",
+                )
                 state = qs["state"][0]
 
                 # Invalid state must fail
@@ -202,6 +205,7 @@ class IntegrationsAndGmailReadTests(unittest.TestCase):
                 self.assertEqual(status["gmail_mode"], "live")
                 self.assertEqual(status["gmail_connected_email"], "real.user@gmail.com")
                 self.assertTrue(status["gmail_live_configured"])
+                self.assertTrue(status["google_calendar_configured"])
 
                 disc = self.client.post("/api/auth/gmail/disconnect")
                 self.assertEqual(disc.status_code, 200)

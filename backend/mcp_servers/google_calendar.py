@@ -1,4 +1,4 @@
-"""Google Calendar MCP server (JSON-RPC 2.0 over stdio, live Calendar API or ICS feed)."""
+"""Google Calendar MCP server (JSON-RPC 2.0 over stdio, OAuth2 calendar.readonly or ICS feed)."""
 from __future__ import annotations
 
 import json
@@ -6,11 +6,19 @@ import os
 import re
 import sys
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 import httpx
 
+ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from backend.mcp_servers.gmail_read import get_access_token
+
 GCAL_API = "https://www.googleapis.com/calendar/v3/calendars/primary/events"
+CALENDAR_READONLY_SCOPE = "https://www.googleapis.com/auth/calendar.readonly"
 
 TOOLS: dict[str, dict[str, Any]] = {
     "list_events": {
@@ -30,15 +38,15 @@ def _parse_ics(ics_text: str, max_results: int) -> list[dict[str, Any]]:
     events: list[dict[str, Any]] = []
     blocks = re.findall(r"BEGIN:VEVENT(.*?)END:VEVENT", ics_text, re.DOTALL)
     for idx, block in enumerate(blocks[:max_results]):
-        uid = (re.search(r"UID:(.+)", block) or [None, f"ics-{idx}"])[1].strip()
-        summary = (re.search(r"SUMMARY:(.+)", block) or [None, "Calendar Event"])[1].strip()
-        dtstart = (re.search(r"DTSTART[^:]*:(\d{4})(\d{2})(\d{2})", block))
-        due = f"{dtstart.group(1)}-{dtstart.group(2)}-{dtstart.group(3)}" if dtstart else None
+        uid_m = re.search(r"UID:(.+)", block)
+        sum_m = re.search(r"SUMMARY:(.+)", block)
+        dtstart = re.search(r"DTSTART[^:]*:(\d{4})(\d{2})(\d{2})", block)
         desc_m = re.search(r"DESCRIPTION:(.+)", block)
+        due = f"{dtstart.group(1)}-{dtstart.group(2)}-{dtstart.group(3)}" if dtstart else None
         events.append(
             {
-                "id": uid,
-                "summary": summary,
+                "id": uid_m.group(1).strip() if uid_m else f"ics-{idx}",
+                "summary": sum_m.group(1).strip() if sum_m else "Calendar Event",
                 "start": due,
                 "description": desc_m.group(1).strip() if desc_m else "",
                 "source": "google_calendar_ics",
@@ -54,7 +62,6 @@ def execute(name: str, args: dict[str, Any]) -> dict[str, Any]:
     max_results = max(1, min(int(args.get("max_results", 10)), 25))
     query = str(args.get("query", "")).strip() or None
     ics_url = os.environ.get("GOOGLE_CALENDAR_ICS_URL", "").strip()
-    token = os.environ.get("GOOGLE_CALENDAR_ACCESS_TOKEN", "").strip()
 
     if ics_url:
         with httpx.Client(timeout=15.0) as client:
@@ -62,11 +69,6 @@ def execute(name: str, args: dict[str, Any]) -> dict[str, Any]:
             resp.raise_for_status()
             events = _parse_ics(resp.text, max_results)
         return {"events": events, "count": len(events), "source": "google_calendar_ics"}
-
-    if not token:
-        raise RuntimeError(
-            "Google Calendar MCP is not configured. Set GOOGLE_CALENDAR_ACCESS_TOKEN or GOOGLE_CALENDAR_ICS_URL in .env."
-        )
 
     params: dict[str, Any] = {
         "maxResults": max_results,
@@ -78,7 +80,22 @@ def execute(name: str, args: dict[str, Any]) -> dict[str, Any]:
         params["q"] = query
 
     with httpx.Client(timeout=15.0) as client:
+        token = os.environ.get("GOOGLE_CALENDAR_ACCESS_TOKEN", "").strip()
+        if not token:
+            try:
+                token = get_access_token(client)
+            except Exception as exc:
+                raise RuntimeError(
+                    "Google Calendar MCP is not configured. Connect Google OAuth in LifeAnchor "
+                    "or set GOOGLE_CALENDAR_ACCESS_TOKEN / GOOGLE_CALENDAR_ICS_URL in .env."
+                ) from exc
+
         resp = client.get(GCAL_API, headers={"Authorization": f"Bearer {token}"}, params=params)
+        if resp.status_code == 403:
+            raise RuntimeError(
+                "Google Calendar API returned 403. Enable 'Google Calendar API' in Google Cloud Console "
+                "and click Disconnect -> Connect Google in LifeAnchor to grant calendar.readonly."
+            )
         resp.raise_for_status()
         items = resp.json().get("items", [])
 
@@ -93,7 +110,7 @@ def execute(name: str, args: dict[str, Any]) -> dict[str, Any]:
         }
         for ev in items
     ]
-    return {"events": events, "count": len(events), "source": "google_calendar"}
+    return {"events": events, "count": len(events), "scope": CALENDAR_READONLY_SCOPE, "source": "google_calendar"}
 
 
 def respond(msg: dict[str, Any]) -> None:
@@ -103,7 +120,7 @@ def respond(msg: dict[str, Any]) -> None:
     try:
         method = msg.get("method")
         if method == "initialize":
-            r = {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}, "serverInfo": {"name": "google-calendar", "version": "0.1"}}
+            r = {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}, "serverInfo": {"name": "google-calendar", "version": "0.2"}}
         elif method == "tools/list":
             r = {"tools": [{"name": k, **v} for k, v in TOOLS.items()]}
         elif method == "tools/call":

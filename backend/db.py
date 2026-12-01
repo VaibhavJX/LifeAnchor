@@ -12,8 +12,12 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from functools import lru_cache
+from pathlib import Path
 from typing import Generator, Iterator
 
+from alembic.migration import MigrationContext
+from alembic.script import ScriptDirectory
+from alembic.util.exc import CommandError
 from sqlalchemy import (
     BigInteger,
     Boolean,
@@ -325,14 +329,26 @@ def transaction() -> Iterator[Session]:
         current.close()
 
 
+@lru_cache(maxsize=1)
+def _migration_heads() -> frozenset[str]:
+    script_path = Path(__file__).resolve().parents[1] / "alembic"
+    return frozenset(ScriptDirectory(str(script_path)).get_heads())
+
+
 def health_check() -> dict[str, object]:
-    """Return a non-sensitive connectivity result for readiness checks."""
+    """Check connectivity and the production database migration revision."""
+    unavailable = {"ok": False, "database": None, "timezone": None}
     try:
         with get_engine().connect() as connection:
+            if os.getenv("APP_ENV", "").strip().lower() in {"production", "prod"}:
+                expected_heads = _migration_heads()
+                current_heads = MigrationContext.configure(connection).get_current_heads()
+                if not expected_heads or frozenset(current_heads) != expected_heads:
+                    return unavailable
             row = connection.execute(text("SELECT current_database(), current_setting('TimeZone')")).one()
             return {"ok": True, "database": row[0], "timezone": row[1]}
-    except (SQLAlchemyError, RuntimeError):
-        return {"ok": False, "database": None, "timezone": None}
+    except (SQLAlchemyError, RuntimeError, CommandError, ValueError):
+        return unavailable
 
 
 def ensure_schema_for_tests() -> None:

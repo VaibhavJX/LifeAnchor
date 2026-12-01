@@ -50,10 +50,10 @@ requirements.txt                  Python dependencies
 
 ## Run locally
 
-Requires Python 3.10+.
+Requires Python 3.11 or later.
 
 ```bash
-git clone --branch member-3 https://github.com/VaibhavJX/LifeAnchor.git
+git clone --branch feat/m3-aws-proofgap https://github.com/VaibhavJX/LifeAnchor.git
 cd LifeAnchor
 python3 -m venv .venv
 source .venv/bin/activate
@@ -93,7 +93,7 @@ Render is already connected to `main` and automatically deploys new commits.
 - Build command: `pip install -r requirements.txt`
 - Start command: `uvicorn backend.main:app --host 0.0.0.0 --port ${PORT:-10000}`
 
-For this branch, set `DATABASE_URL` and apply `alembic upgrade head` before startup. The [Member 3 RDS guide](docs/member-3-rds-setup.md) covers the network, database roles, and certificate verification. The [Phase 1 audit and contracts](docs/member-3-phase-1.md) describe the remaining integration work.
+For the Member 3 release branch, set `DATABASE_URL` and apply `alembic upgrade head` before startup. Deployment, synthetic demo reset, and team handoff instructions are in the [Phase 9 release report](docs/member-3-phase-9-release.md). The [Member 3 RDS guide](docs/member-3-rds-setup.md) covers the network, database roles, and certificate verification.
 
 This branch protects its API routes with account or scheduler credentials. The deployed service on `main` uses a separate revision. Use synthetic Gmail fixtures until the team's Gate 1 checks pass and the live mailbox integration is reviewed.
 

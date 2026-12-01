@@ -1,9 +1,10 @@
-"""LifeAnchor API for account-owned cases and the synthetic Gmail demo."""
+"""LifeAnchor API for account-owned cases and manual refund verification."""
 
 import logging
 import os
+import re
 from pathlib import Path
-from subprocess import SubprocessError
+from subprocess import SubprocessError, TimeoutExpired
 from time import monotonic
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
@@ -13,13 +14,18 @@ from fastapi import Depends, FastAPI, Header, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints, ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.exceptions import HTTPException
+from starlette.concurrency import run_in_threadpool
 
 from .auth import ApiError, CurrentUser, require_service_token, router as auth_router
+from .ai.gemini_client import AIError, AIInputValidationError, AIOutputValidationError, AITimeoutError, extract_user_intent
+from .ai.schemas import UserIntentExtraction
 from .db import health_check, utc_now
 from .mcp_bridge import ToolError, call_mcp
+from .proofgap.engine import MoneyFormatError, normalize_money
+from .workflow_fixtures import fixture_evidence, fixture_explanation, fixture_intent, prompt_money
 
 ROOT = Path(__file__).resolve().parents[1]
 logger = logging.getLogger(__name__)
@@ -42,7 +48,7 @@ app.add_middleware(
     allow_origins=_cors_origins(),
     allow_credentials=False,
     allow_methods=["GET", "POST"],
-    allow_headers=["Authorization", "Content-Type"],
+    allow_headers=["Authorization", "Content-Type", "Idempotency-Key"],
 )
 
 
@@ -109,16 +115,22 @@ def _mcp(server, tool, user_id, args=None):
         if exc.code == -32009:
             raise ApiError(409, "conflict", "The requested change conflicts with an existing record.") from None
         raise ApiError(503, "tool_unavailable", "The requested tool is unavailable.") from None
+    except TimeoutExpired:
+        raise ApiError(504, "tool_timeout", "The requested tool timed out. Try again.") from None
     except (ValueError, KeyError, IndexError, OSError, SubprocessError):
         raise ApiError(503, "tool_unavailable", "The requested tool is unavailable.") from None
 
 
-def _fixture_mail(request, user_id, tool, args, *, case_id=None):
+def _require_demo_mail(user_id):
     mode = os.getenv("GMAIL_MODE", "demo")
     if mode == "live" and str(user_id) != os.getenv("GMAIL_MAILBOX_OWNER_ID"):
         raise ApiError(403, "forbidden", "Access to this mailbox is forbidden.")
     if mode != "demo":
         raise ApiError(503, "gmail_unavailable", "Live Gmail is unavailable.")
+
+
+def _fixture_mail(request, user_id, tool, args, *, case_id=None):
+    _require_demo_mail(user_id)
     start = monotonic()
     log_args = {"server": "gmail_demo", "tool": tool, "case_id": case_id,
                 "request_id": request.state.request_id}
@@ -147,6 +159,18 @@ class NewCase(StrictRequest):
     category: str = Field(default="personal", max_length=40)
     description: str = Field(default="", max_length=10000)
     due_at: str | None = Field(default=None, max_length=64)
+    promised_at: str | None = Field(default=None, max_length=64)
+    amount_minor: int | None = Field(default=None, strict=True, ge=0, le=2**63 - 1)
+    currency: str | None = Field(default=None, pattern=r"^[A-Z]{3}$")
+    order_id: str | None = Field(default=None, max_length=160)
+    merchant: str | None = Field(default=None, max_length=240)
+    source_type: Literal["manual"] = "manual"
+    source_ref: str = Field(default="user", min_length=1, max_length=512)
+
+
+class NaturalCase(StrictRequest):
+    prompt: Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=4000)]
+    case_id: str | None = Field(default=None, min_length=1, max_length=40)
 
 
 class CaseId(StrictRequest):
@@ -163,6 +187,23 @@ class Review(CaseId):
     draft_text: str | None = Field(default=None, min_length=1, max_length=8000)
 
 
+class FollowupQuery(StrictRequest):
+    query_hint: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80,
+                                                 pattern=r"^[A-Za-z0-9 ._-]+$")] | None = None
+
+
+class DraftPreview(StrictRequest):
+    draft_text: str | None = Field(default=None, min_length=1, max_length=8000)
+
+
+class ApprovalDecision(DraftPreview):
+    decision: Literal["approve", "reject"]
+
+
+class ReceiptConfirmation(StrictRequest):
+    confirmed: StrictBool
+
+
 class SchedulerRun(StrictRequest):
     request_id: str = Field(min_length=1, max_length=160)
     limit: int = Field(default=25, ge=1, le=100)
@@ -172,13 +213,15 @@ class SchedulerRun(StrictRequest):
 def health():
     ok = health_check()["ok"]
     return JSONResponse(status_code=200 if ok else 503,
-                        content={"ok": ok, "gmail_simulated": True})
+                        content={"ok": ok, "gmail_simulated": os.getenv("GMAIL_MODE", "demo") == "demo"})
 
 
 @app.get("/api/state")
 def state(user_id: CurrentUser):
+    demo = os.getenv("GMAIL_MODE", "demo") == "demo"
     return {**_mcp("lifeledger", "get_cases", user_id),
-            "gmail_mode": "fixture", "mcp_mode": "JSON-RPC over stdio"}
+            "gmail_mode": "fixture" if demo else "unavailable", "source_mode": "fixture_demo" if demo else None,
+            "mcp_mode": "JSON-RPC over stdio"}
 
 
 @app.get("/api/cases")
@@ -188,12 +231,179 @@ def list_cases(user_id: CurrentUser):
 
 @app.get("/api/cases/{case_id}")
 def get_case(case_id: str, user_id: CurrentUser):
-    return _mcp("lifeledger", "get_case", user_id, {"case_id": case_id})
+    return _workflow_response(_mcp("lifeledger", "get_case", user_id, {"case_id": case_id}))
 
 
 @app.post("/api/cases")
-def create_case(item: NewCase, user_id: CurrentUser):
-    return _mcp("lifeledger", "create_life_case", user_id, item.model_dump())
+async def create_case(request: Request, item: NewCase | NaturalCase, user_id: CurrentUser):
+    if isinstance(item, NewCase):
+        return await run_in_threadpool(_mcp, "lifeledger", "create_life_case", user_id, item.model_dump())
+    existing = None
+    if item.case_id:
+        existing = await run_in_threadpool(_mcp, "lifeledger", "get_case", user_id, {"case_id": item.case_id})
+        _require_fixture_case(existing["case"])
+    _require_demo_mail(user_id)
+    intent, intent_source = await _extract_intent(item.prompt)
+    return await run_in_threadpool(_track_request, request, item, user_id, intent, intent_source, existing)
+
+
+async def _extract_intent(prompt: str):
+    mode = os.getenv("LIFEANCHOR_INTENT_MODE", "fixture")
+    if mode == "fixture":
+        return fixture_intent(prompt), "fixture"
+    if mode != "gemini":
+        raise ApiError(503, "intent_unavailable", "The intent provider is unavailable.")
+    try:
+        return UserIntentExtraction.model_validate(await extract_user_intent(prompt)), "gemini"
+    except AIInputValidationError:
+        raise ApiError(422, "invalid_prompt", "Enter a valid responsibility request.") from None
+    except (AIOutputValidationError, ValidationError):
+        raise ApiError(502, "intent_invalid_output", "The intent provider returned an invalid result.") from None
+    except AITimeoutError:
+        raise ApiError(504, "intent_timeout", "Intent extraction timed out. Try again.") from None
+    except AIError:
+        raise ApiError(503, "intent_unavailable", "The intent provider is unavailable.") from None
+
+
+def _require_fixture_case(case):
+    if case["source_type"] != "Gmail fixture":
+        raise ApiError(409, "source_mode_conflict", "The fixture inbox is available only for synthetic cases.")
+
+
+def _order(raw):
+    # A leading # in a numeric order mention is a presentation marker in this fixture.
+    return raw[1:] if raw and re.fullmatch(r"#[0-9]+", raw) else raw
+
+
+def _collect_fixture_evidence(request, user_id, order, *, followup, case_id=None, query_hint=None):
+    if not order or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._#/-]{0,127}", order):
+        return []  # Without a case anchor, a mailbox-wide search is never attempted.
+    purpose = "refund followup" if followup else "return accepted"
+    query = f"order {order} {purpose}" + (f" {query_hint}" if query_hint else "")
+    found = _fixture_mail(request, user_id, "search_emails", {"query": query, "max_results": 5}, case_id=case_id)
+    if (not isinstance(found, dict) or found.get("source_mode") != "fixture_demo" or found.get("simulated") is not True
+            or not isinstance(found.get("messages"), list) or len(found["messages"]) > 5):
+        raise ApiError(502, "gmail_invalid_output", "The Gmail tool returned an invalid fixture search result.")
+    evidence = []
+    seen = set()
+    for hit in found["messages"]:
+        ref = hit.get("message_id") if isinstance(hit, dict) else None
+        if not isinstance(ref, str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", ref):
+            raise ApiError(502, "gmail_invalid_output", "The Gmail tool returned an invalid message reference.")
+        if ref in seen:
+            continue
+        seen.add(ref)
+        mail = _fixture_mail(request, user_id, "get_email_details", {"message_id": ref}, case_id=case_id)
+        if (not isinstance(mail, dict) or mail.get("source_mode") != "fixture_demo" or mail.get("simulated") is not True
+                or mail.get("message_id") != ref or not isinstance(mail.get("body"), str)
+                or len(mail["body"]) > 16000 or not isinstance(mail.get("sender_domain"), str)
+                or len(mail["sender_domain"]) > 255):
+            raise ApiError(502, "gmail_invalid_output", "The Gmail tool returned invalid message details.")
+        try:
+            claim = fixture_evidence(ref)
+            money = normalize_money(claim.amount, claim.currency) if claim.amount is not None else None
+        except (KeyError, ValidationError, MoneyFormatError):
+            raise ApiError(502, "evidence_invalid_output", "The fixture evidence did not match the extraction contract.") from None
+        evidence.append({
+            "source_mode": "fixture_demo", "source_ref": ref, "sender_domain": mail["sender_domain"],
+            "evidence_type": "merchant_refund_claim" if claim.email_type == "merchant_refund_issued" else claim.email_type,
+            "order_id": _order(claim.order_id), "amount_minor": money.minor_units if money else None,
+            "currency": money.currency if money else None, "txn_ref": claim.txn_ref,
+            "event_at": f"{claim.event_date.isoformat()}T00:00:00Z" if claim.event_date else None,
+        })
+    return evidence
+
+
+def _workflow_response(detail, *, intent_source=None):
+    proof = detail.get("proofgap")
+    case = detail["case"]
+    simulated = case["source_type"] == "Gmail fixture" or bool(proof and proof["simulated"])
+    return {
+        **detail, "case_id": case["id"], "status": case["status"],
+        "case_status": case["status"], "verification_status": proof["verification_status"] if proof else None,
+        "decision": proof["verification_status"] if proof else None, "missing": proof["missing_proof"] if proof else [],
+        "evidence": case["evidence"], "timeline": case["timeline"],
+        "source_mode": "fixture_demo" if simulated else None, "simulated": simulated,
+        "explanation": fixture_explanation(proof),
+        "integrations": {"intent": intent_source, "evidence": "fixture" if proof else None,
+                         "explanation": "fixture_template" if proof else None},
+    }
+
+
+def _apply_fixture_check(request, user_id, case_id, evidence):
+    detail = _mcp("lifeledger", "apply_fixture_evidence", user_id, {
+        "case_id": case_id, "evidence": evidence, "request_id": request.state.request_id,
+    })
+    return detail
+
+
+def _track_request(request, item, user_id, intent, intent_source, existing):
+    category = intent.responsibility_type if intent.responsibility_type in {"refund", "application"} else "personal"
+    order = _order(intent.order_id)
+    money = prompt_money(item.prompt, intent.expected_amount) if intent.expected_amount is not None else None
+    if existing:
+        case = existing["case"]
+        if order and order != case["order_id"]:
+            raise ApiError(409, "case_intent_conflict", "The request refers to a different order.")
+        if (money is not None and case["amount_minor"] is not None
+                and (money.minor_units, money.currency) != (case["amount_minor"], case["currency"])):
+            raise ApiError(409, "case_intent_conflict", "The request conflicts with the saved refund amount.")
+        order, category = case["order_id"], case["category"]
+    evidence = _collect_fixture_evidence(request, user_id, order, followup=existing is not None,
+                                         case_id=item.case_id) if category == "refund" else []
+    if existing:
+        detail = _apply_fixture_check(request, user_id, item.case_id, evidence)
+    else:
+        detail = _mcp("lifeledger", "create_life_case", user_id, {
+            "title": item.prompt[:160], "category": category, "order_id": order,
+            "amount_minor": money.minor_units if money else None, "currency": money.currency if money else None,
+            "due_at": intent.deadline.isoformat() if intent.deadline else None,
+            "source_type": "Gmail fixture", "source_ref": "user",
+            "fixture_evidence": evidence, "request_id": request.state.request_id,
+        })
+    return _workflow_response(detail, intent_source=intent_source)
+
+
+@app.post("/api/cases/{case_id}/evidence/check")
+def check_case_evidence(request: Request, case_id: str, user_id: CurrentUser, item: FollowupQuery | None = None):
+    case = _mcp("lifeledger", "get_case", user_id, {"case_id": case_id})["case"]
+    _require_demo_mail(user_id)
+    _require_fixture_case(case)
+    evidence = _collect_fixture_evidence(request, user_id, case["order_id"], followup=True, case_id=case_id,
+                                         query_hint=item.query_hint if item else None) if case["category"] == "refund" else []
+    return _workflow_response(_apply_fixture_check(request, user_id, case_id, evidence))
+
+
+@app.post("/api/cases/{case_id}/evidence/{evidence_id}/verify")
+def verify_case_evidence(case_id: str, evidence_id: str, user_id: CurrentUser, _item: StrictRequest | None = None):
+    return _mcp("lifeledger", "verify_fixture_evidence", user_id,
+                {"case_id": case_id, "evidence_id": evidence_id})
+
+
+@app.post("/api/cases/{case_id}/approvals", status_code=201)
+def create_approval(case_id: str, user_id: CurrentUser, item: DraftPreview | None = None):
+    draft_text = item.draft_text if item else None
+    result = _mcp("lifeledger", "prepare_followup_draft", user_id, {"case_id": case_id, "draft_text": draft_text})
+    return {**result, "approval_id": result["action_id"], "draft_text": result["body"],
+            "draft_source": "user" if draft_text else "fixture_template"}
+
+
+@app.post("/api/cases/{case_id}/approvals/{approval_id}/decision")
+def decide_approval(case_id: str, approval_id: str, item: ApprovalDecision, user_id: CurrentUser):
+    return _mcp("lifeledger", "review_draft", user_id,
+                {"case_id": case_id, "action_id": approval_id, **item.model_dump()})
+
+
+@app.post("/api/cases/{case_id}/confirm-receipt")
+def confirm_receipt(case_id: str, item: ReceiptConfirmation, user_id: CurrentUser):
+    if item.confirmed is not True:
+        raise ApiError(422, "confirmation_required", "Explicit confirmation is required.")
+    case = _mcp("lifeledger", "get_case", user_id, {"case_id": case_id})["case"]
+    _require_fixture_case(case)
+    result = _mcp("lifeledger", "verify_completion", user_id, {"case_id": case_id, "user_confirmed": True})
+    detail = _mcp("lifeledger", "get_case", user_id, {"case_id": case_id})
+    detail["proofgap"] = result["proofgap"]
+    return {**_workflow_response(detail), "verified": result["verified"]}
 
 
 @app.post("/api/demo/discover")
@@ -250,10 +460,11 @@ def reset(user_id: CurrentUser, _item: StrictRequest | None = None):
 def queue_followup(
     case_id: str, user_id: CurrentUser,
     key: Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=200, pattern=r"^[\x21-\x7e]+$")],
-    _item: StrictRequest | None = None,
+    item: FollowupQuery | None = None,
 ):
     return _mcp("lifeledger", "create_followup_job", user_id, {
         "case_id": case_id, "idempotency_key": key, "next_check_at": utc_now().isoformat(),
+        "query_hint": item.query_hint if item else None,
     })
 
 

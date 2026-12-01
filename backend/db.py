@@ -185,6 +185,7 @@ class FollowupJob(Base):
     next_check_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     idempotency_key: Mapped[str] = mapped_column(String(200), nullable=False)
+    query_hint: Mapped[str | None] = mapped_column(String(80))
     lease_owner: Mapped[str | None] = mapped_column(String(160))
     lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_error_code: Mapped[str | None] = mapped_column(String(100))
@@ -344,10 +345,12 @@ def append_case_evidence(session: Session, case: Case, values: dict) -> tuple[Ev
     return existing, False
 
 
-def enqueue_case_followup(session: Session, case: Case, key: str, due_at: datetime) -> tuple[FollowupJob, bool]:
+def enqueue_case_followup(session: Session, case: Case, key: str, due_at: datetime,
+                          query_hint: str | None = None) -> tuple[FollowupJob, bool]:
     inserted = session.scalar(
         pg_insert(FollowupJob)
-        .values(case_id=case.id, user_id=case.user_id, idempotency_key=key, next_check_at=due_at)
+        .values(case_id=case.id, user_id=case.user_id, idempotency_key=key, next_check_at=due_at,
+                query_hint=query_hint)
         .on_conflict_do_nothing(constraint="uq_followup_user_idempotency")
         .returning(FollowupJob)
     )

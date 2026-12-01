@@ -8,7 +8,7 @@ from decimal import Decimal
 from typing import Annotated, Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
-from sqlalchemy import delete, select
+from sqlalchemy import delete, or_, select
 from sqlalchemy.exc import SQLAlchemyError
 
 from backend.db import (
@@ -58,6 +58,7 @@ SourceRef = Annotated[str, Field(min_length=1, max_length=512)]
 Currency = Annotated[str, Field(pattern=r"^[A-Z]{3}$")]
 MinorAmount = Annotated[int, Field(strict=True, ge=0, le=2**63 - 1)]
 ReasonCode = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")]
+RequestId = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
 
 
 class EmptyArgs(BaseModel):
@@ -93,6 +94,10 @@ class EvidenceData(EmptyArgs):
     provenance_sha256: Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")] | None = None
 
 
+class FixtureEvidence(EvidenceData):
+    source_mode: Literal["fixture_demo"]
+
+
 class CreateCaseArgs(EmptyArgs):
     title: Annotated[str, Field(min_length=3, max_length=160)]
     category: Annotated[str, Field(max_length=40)] = "personal"
@@ -108,10 +113,21 @@ class CreateCaseArgs(EmptyArgs):
     promised_at: Annotated[str, Field(max_length=64)] | None = None
     next_check_at: AwareDatetime | None = None
     initial_evidence: EvidenceData | None = None
+    fixture_evidence: list[FixtureEvidence] | None = Field(default=None, max_length=5)
+    request_id: RequestId | None = None
 
 
 class AppendEvidenceArgs(CaseArgs):
     evidence: EvidenceData
+
+
+class ApplyFixtureArgs(CaseArgs):
+    evidence: list[FixtureEvidence] = Field(max_length=5)
+    request_id: RequestId
+
+
+class VerifyFixtureArgs(CaseArgs):
+    evidence_id: uuid.UUID
 
 
 class CaseStateArgs(CaseArgs):
@@ -154,6 +170,7 @@ class ConfirmArgs(CaseArgs):
 class QueueArgs(CaseArgs):
     idempotency_key: Annotated[str, Field(min_length=1, max_length=200, pattern=r"^[\x21-\x7e]+$")]
     next_check_at: AwareDatetime
+    query_hint: Annotated[str, Field(min_length=1, max_length=80, pattern=r"^[A-Za-z0-9 ._-]+$")] | None = None
 
 
 class LogArgs(EmptyArgs):
@@ -161,13 +178,14 @@ class LogArgs(EmptyArgs):
     server: Literal["gmail_demo", "gmail_live"]
     tool: Literal["search_return_email", "check_refund_update", "search_emails", "get_email_details"]
     status: Literal["ok", "error"]
-    request_id: Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")] | None = None
+    request_id: RequestId | None = None
     duration_ms: Annotated[int, Field(ge=0, le=2**31 - 1)] | None = None
 
 
 TOOL_INPUTS = {
     "get_cases": EmptyArgs, "get_case": CaseArgs, "create_life_case": CreateCaseArgs,
     "append_evidence": AppendEvidenceArgs, "update_case_state": CaseStateArgs,
+    "apply_fixture_evidence": ApplyFixtureArgs, "verify_fixture_evidence": VerifyFixtureArgs,
     "record_verification_decision": VerificationArgs, "record_followup_check": FixtureFollowupArgs,
     "prepare_followup_draft": DraftArgs, "review_draft": ReviewArgs,
     "verify_completion": ConfirmArgs, "record_mcp_tool_log": LogArgs,
@@ -231,6 +249,7 @@ def _job_dict(row: FollowupJob) -> dict:
         "next_check_at": row.next_check_at.isoformat(), "created_at": row.created_at.isoformat(),
         "last_attempt_at": row.last_attempt_at.isoformat() if row.last_attempt_at else None,
         "last_error_code": row.last_error_code,
+        "query_hint": row.query_hint,
     }
 
 
@@ -263,6 +282,27 @@ def _case_dict(session, item: Case) -> dict:
     }
 
 
+def _trace_dict(log: McpToolLog) -> dict:
+    return {"at": log.created_at.isoformat(), "server": log.server_name, "tool": log.tool_name,
+            "status": log.status, "fixture": log.source_mode == "fixture_demo", "request_id": log.request_id}
+
+
+def _case_detail(session, item: Case) -> dict:
+    decisions = [event for event in reversed(item.timeline) if event.get("kind") == "verification"]
+    proof = next((event["proofgap"] for event in decisions if "proofgap" in event), None)
+    request_ids = [event["request_id"] for event in decisions if event.get("request_id")][:40]
+    trace = session.scalars(select(McpToolLog).where(McpToolLog.user_id == item.user_id, or_(
+        McpToolLog.case_id == item.id,
+        McpToolLog.case_id.is_(None) & McpToolLog.request_id.in_(request_ids),
+    )).order_by(McpToolLog.created_at.desc()).limit(40)).all()
+    job = session.scalar(select(FollowupJob).where(
+        FollowupJob.case_id == item.id, FollowupJob.user_id == item.user_id,
+        FollowupJob.status.in_(("queued", "retry", "leased")),
+    ).order_by(FollowupJob.next_check_at).limit(1))
+    return {"case": _case_dict(session, item), "proofgap": proof,
+            "trace": [_trace_dict(log) for log in trace], "due_job": _job_dict(job) if job else None}
+
+
 def _event(item: Case, label: str, detail: str, **metadata) -> None:
     timeline = list(item.timeline or [])
     timeline.append({"time": now().isoformat(), "label": label, "detail": detail, **metadata})
@@ -293,7 +333,7 @@ def _append_evidence(session, case, evidence):
     return row, inserted
 
 
-def _record_decision(case, decision, status, reason_code, evidence_ids):
+def _record_decision(case, decision, status, reason_code, evidence_ids, **metadata):
     previous = case.status
     if previous not in _FINAL_STATES:
         case.status = status
@@ -301,7 +341,7 @@ def _record_decision(case, decision, status, reason_code, evidence_ids):
             case.resolved_at = now()
     _event(case, "Verification decision", decision.replace("_", " ").capitalize(),
            kind="verification", decision=decision, reason_code=reason_code,
-           previous_status=previous, status=case.status, evidence_ids=[str(ref) for ref in evidence_ids])
+           previous_status=previous, status=case.status, evidence_ids=[str(ref) for ref in evidence_ids], **metadata)
 
 
 def _decision_evidence(session, case, evidence_ids):
@@ -326,12 +366,13 @@ def _stored_money(amount_minor, currency):
         return None
 
 
-def _fixture_proof(session, case, *, email=None, confirmed=False):
-    rows = session.scalars(select(EvidenceItem).where(
-        EvidenceItem.case_id == case.id, EvidenceItem.user_id == case.user_id,
-        EvidenceItem.source_mode == SourceMode.FIXTURE_DEMO.value,
-        EvidenceItem.evidence_type.in_(("return_accepted", "merchant_refund_claim")),
-    )).all()
+def _fixture_proof(session, case, *, email=None, confirmed=False, rows=None):
+    aggregate = rows is None
+    if rows is None:
+        rows = session.scalars(select(EvidenceItem).where(
+            EvidenceItem.case_id == case.id, EvidenceItem.user_id == case.user_id,
+            EvidenceItem.source_mode == SourceMode.FIXTURE_DEMO.value,
+        )).all()
     mode = SourceMode.FIXTURE_DEMO
     as_of = now()
     evidence = [Evidence(
@@ -348,8 +389,13 @@ def _fixture_proof(session, case, *, email=None, confirmed=False):
         ))
     expectation = CaseExpectation(case.case_ref, str(case.user_id), case.order_id,
                                   _stored_money(case.amount_minor, case.currency))
-    confirmation = (OwnerConfirmation(case.case_ref, str(case.user_id), as_of, authenticated=True, confirmed=True)
-                    if confirmed else None)
+    confirmed_at = as_of if confirmed else None
+    if aggregate and confirmed_at is None and case.user_confirmed:
+        timestamp = next((entry["confirmed_at"] for entry in reversed(case.timeline)
+                          if entry.get("actor_id") == str(case.user_id) and "confirmed_at" in entry), None)
+        confirmed_at = _as_datetime(timestamp)
+    confirmation = (OwnerConfirmation(case.case_ref, str(case.user_id), confirmed_at, authenticated=True, confirmed=True)
+                    if confirmed_at else None)
     result = verify_refund(expectation, evidence, VerificationPolicy(mode, as_of), confirmation)
     return result, {row.source_ref: row.id for row in rows}
 
@@ -357,6 +403,29 @@ def _fixture_proof(session, case, *, email=None, confirmed=False):
 def _matched_ids(proof, evidence_ids):
     return [evidence_ids[finding.source.source_ref] for finding in proof.matched_evidence
             if finding.source and finding.source.source_ref in evidence_ids]
+
+
+def _require_fixture_case(item):
+    if item.source_type != "Gmail fixture":
+        raise ConflictError()
+
+
+def _apply_fixture_evidence(session, item, evidence, request_id):
+    _require_fixture_case(item)
+    for row in evidence:
+        _append_evidence(session, item, row)
+    proof, evidence_ids = _fixture_proof(session, item)
+    decision = proof.verification_status
+    if decision == VerificationStatus.CLAIMED_PROCESSING:
+        status = "awaiting_user_confirmation"
+    elif decision == VerificationStatus.USER_CONFIRMED_RESOLVED:
+        status = "user_confirmed_resolved"
+    else:
+        status = _DECISION_STATES[decision.value]
+    _record_decision(item, decision.value, status, proof.reasons[0], _matched_ids(proof, evidence_ids),
+                     proofgap=proof.to_dict(), request_id=request_id)
+    session.flush()
+    return _case_detail(session, item)
 
 
 def execute(name, args, user_id):
@@ -392,9 +461,7 @@ def execute(name, args, user_id):
                     }
                     for item, case_ref in approvals
                 ],
-                "trace": [{"at": log.created_at.isoformat(), "server": log.server_name,
-                           "tool": log.tool_name, "status": log.status,
-                           "fixture": log.source_mode == "fixture_demo"} for log in traces],
+                "trace": [_trace_dict(log) for log in traces],
             }
 
         if name == "create_life_case":
@@ -434,6 +501,10 @@ def execute(name, args, user_id):
             if args["initial_evidence"] is not None:
                 _append_evidence(session, item, args["initial_evidence"])
             _record_log(session, name, user_id, item.id, summary={"case_ref": item.case_ref})
+            if args["fixture_evidence"] is not None:
+                if args["request_id"] is None:
+                    raise ValueError("Fixture evaluation requires a request ID")
+                return _apply_fixture_evidence(session, item, args["fixture_evidence"], args["request_id"])
             return {"case_id": item.case_ref, "status": item.status}
 
         if name == "reset_demo":
@@ -460,7 +531,25 @@ def execute(name, args, user_id):
 
         if name == "get_case":
             _record_log(session, name, user_id, item.id)
-            return {"case": _case_dict(session, item)}
+            return _case_detail(session, item)
+
+        if name == "apply_fixture_evidence":
+            _record_log(session, name, user_id, item.id, source_mode="fixture_demo")
+            return _apply_fixture_evidence(session, item, args["evidence"], args["request_id"])
+
+        if name == "verify_fixture_evidence":
+            rows = _decision_evidence(session, item, [args["evidence_id"]])
+            _require_fixture_case(item)
+            if rows[0].source_mode != SourceMode.FIXTURE_DEMO.value:
+                raise ConflictError()
+            proof, _ = _fixture_proof(session, item, rows=rows)
+            _event(item, "Evidence rechecked", proof.residual_uncertainty, kind="evidence_verification",
+                   evidence_id=str(args["evidence_id"]), decision=proof.verification_status.value,
+                   reason_codes=proof.reasons)
+            _record_log(session, name, user_id, item.id, summary={"decision": proof.verification_status.value},
+                        source_mode="fixture_demo")
+            return {"decision": proof.verification_status.value, "case_status": item.status,
+                    "reason_codes": proof.reasons, "simulated": True}
 
         if name == "append_evidence":
             row, inserted = _append_evidence(session, item, args["evidence"])
@@ -490,7 +579,8 @@ def execute(name, args, user_id):
             return {"decision": decision, "status": item.status}
 
         if name == "create_followup_job":
-            job, inserted = enqueue_case_followup(session, item, args["idempotency_key"], args["next_check_at"])
+            job, inserted = enqueue_case_followup(session, item, args["idempotency_key"], args["next_check_at"],
+                                                  args["query_hint"])
             if job.case_id != item.id:
                 raise ConflictError()
             if inserted:
@@ -508,6 +598,7 @@ def execute(name, args, user_id):
             return {"jobs": [_job_dict(job) for job in jobs]}
 
         if name == "record_followup_check":
+            _require_fixture_case(item)
             email = args["email"]
             proof, evidence_ids = _fixture_proof(session, item, email=email)
             if email is not None and any(
@@ -523,16 +614,17 @@ def execute(name, args, user_id):
                 evidence_ids[row.source_ref] = row.id
             decision = proof.verification_status
             status = "awaiting_user_confirmation" if decision == VerificationStatus.CLAIMED_PROCESSING else "waiting"
-            _record_decision(item, decision.value, status, proof.reasons[0], _matched_ids(proof, evidence_ids))
+            _record_decision(item, decision.value, status, proof.reasons[0], _matched_ids(proof, evidence_ids),
+                             proofgap=proof.to_dict())
             _record_log(session, name, user_id, item.id, summary={"status": item.status}, source_mode="fixture_demo")
             return {"status": item.status, "message": proof.residual_uncertainty, "proofgap": proof.to_dict()}
 
         if name == "prepare_followup_draft":
             action_ref = "ACT-" + uuid.uuid4().hex[:8].upper()
-            body = args["draft_text"] or (
-                f"Hello, I am following up on order #{item.order_id or 'unknown'} "
-                "and my pending refund. Could you please confirm the status? Thank you."
-            )
+            topic = "the refund" if item.category == "refund" else "my earlier request"
+            reference = f" for order #{item.order_id}" if item.order_id else ""
+            body = args["draft_text"] or (f"Hello, I am following up on {topic}{reference}. "
+                                           "Could you please confirm the current status? Thank you.")
             approval = DraftApproval(
                 approval_ref=action_ref,
                 case_id=item.id,
@@ -582,6 +674,9 @@ def execute(name, args, user_id):
             return {"status": approval.status, "sent": False}
 
         if name == "verify_completion":
+            if item.source_type != "Gmail fixture":
+                _record_log(session, name, user_id, item.id, summary={"verified": False})
+                return {"status": item.status, "verified": False, "reason": "No eligible receipt evidence"}
             proof, evidence_ids = _fixture_proof(session, item, confirmed=args["user_confirmed"])
             if proof.verification_status != VerificationStatus.USER_CONFIRMED_RESOLVED:
                 _record_log(session, name, user_id, item.id, summary={"verified": False})
@@ -589,7 +684,8 @@ def execute(name, args, user_id):
                         "proofgap": proof.to_dict()}
             item.user_confirmed = True
             _record_decision(item, proof.verification_status.value, "user_confirmed_resolved",
-                             proof.reasons[0], _matched_ids(proof, evidence_ids))
+                             proof.reasons[0], _matched_ids(proof, evidence_ids), proofgap=proof.to_dict(),
+                             actor_id=str(user_id), confirmed_at=now().isoformat())
             _record_log(session, name, user_id, item.id, summary={"verified": True, "status": item.status})
             # Keep the existing MCP response shape for the current UI/tests.
             return {"status": "resolved", "verification_status": item.status, "verified": True,

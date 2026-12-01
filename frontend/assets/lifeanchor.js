@@ -503,7 +503,7 @@ function settings(data) {
 }
 
 let workspaceData;
-async function render({ scroll = true } = {}) {
+async function render({ scroll = true, updatedCase } = {}) {
   const id = ++viewId;
   const route = location.hash.slice(1) || (session ? "dashboard" : "home");
   currentCase = null;
@@ -523,7 +523,8 @@ async function render({ scroll = true } = {}) {
     let content;
     if (wanted) {
       const url = "/api/cases/" + encodeURIComponent(wanted[1]);
-      const [detail, jobs] = await Promise.all([api(url), api(url + "/followups")]);
+      const caseResult = updatedCase?.case?.id === wanted[1] ? updatedCase : api(url);
+      const [detail, jobs] = await Promise.all([caseResult, api(url + "/followups")]);
       if (id !== viewId) return;
       currentCase = detail;
       content = caseView(detail, jobs.jobs || []);
@@ -624,9 +625,10 @@ outlet.addEventListener("click", (event) => {
     appShell("dashboard", dashboard(workspaceData));
     return document.querySelector('button[data-value="' + dashboardFilter + '"]')?.focus();
   }
-  if (!currentCase) return;
+  const activeCase = currentCase;
+  if (!activeCase) return;
   if (action === "open-confirm") return $("#confirm-dialog").showModal();
-  const url = "/api/cases/" + encodeURIComponent(currentCase.case.id);
+  const url = "/api/cases/" + encodeURIComponent(activeCase.case.id);
   pending(button, "Working…", async () => {
     try {
       if (action === "voice") return await playExplanation(url);
@@ -644,7 +646,8 @@ outlet.addEventListener("click", (event) => {
       if (action === "confirm" && !result.verified) toast("Matching evidence is needed before receipt can be recorded.");
       else if (action === "cancel-job" && result.status !== "cancelled") toast("Follow-up is " + label(result.status).toLowerCase() + ".");
       else toast(success);
-      await render({ scroll: false });
+      const updatedCase = action === "confirm" && currentCase === activeCase ? result : undefined;
+      await render({ scroll: false, updatedCase });
     } catch (error) {
       toast(error.message, true);
     }

@@ -57,6 +57,25 @@ async function logIn(page, suppliedPassword) {
   await button(page, "Sign in").click();
 }
 
+async function confirmReceipt(page) {
+  const caseId = new URL(page.url()).hash.split("/").at(-1);
+  let reloadedCase = false;
+  const observe = (request) => {
+    if (request.method() === "GET" && new URL(request.url()).pathname === `/api/cases/${caseId}`) {
+      reloadedCase = true;
+    }
+  };
+  page.on("request", observe);
+  try {
+    await button(page, "Confirm I received it").click();
+    await button(page, "I received the refund").click();
+    await text(page, "User-confirmed receipt").waitFor();
+    assert.equal(reloadedCase, false, "Confirmation should use the updated case returned by the server");
+  } finally {
+    page.off("request", observe);
+  }
+}
+
 try {
   const desktop = await browser.newPage({viewport: {width: 1440, height: 980}});
   monitor(desktop);
@@ -116,9 +135,7 @@ try {
     await text(desktop, "Succeeded").waitFor();
     await text(desktop, "Simulated evidence").waitFor();
   } else {
-    await button(desktop, "Confirm I received it").click();
-    await button(desktop, "I received the refund").click();
-    await text(desktop, "User-confirmed receipt").waitFor();
+    await confirmReceipt(desktop);
   }
   await button(desktop, "Explain my case").click();
   await desktop.locator("#audio-result").waitFor({state: "visible"});
@@ -133,9 +150,7 @@ try {
     await text(desktop, "Return acknowledged").waitFor();
     await button(desktop, "Check for refund evidence").click();
     await text(desktop, "Refund claimed").waitFor();
-    await button(desktop, "Confirm I received it").click();
-    await button(desktop, "I received the refund").click();
-    await text(desktop, "User-confirmed receipt").waitFor();
+    await confirmReceipt(desktop);
   }
 
   const mobile = await browser.newPage({viewport: {width: 390, height: 844}, hasTouch: true, isMobile: true});

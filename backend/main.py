@@ -32,12 +32,15 @@ from .ai.gemini_client import (
     AITimeoutError,
     extract_email_evidence,
     extract_user_intent,
+    generate_case_narration_text,
 )
 from .ai.schemas import EmailEvidenceExtraction, UserIntentExtraction
 from .db import health_check, utc_now
 from .followups import claim_due, claim_is_active, run_result, settle_failure, start_run
 from .mcp_bridge import ToolError, call_mcp
 from .proofgap.engine import MoneyFormatError, normalize_money
+from .services.aws_storage import CaseStorage, StorageError
+from .services.elevenlabs_service import SpeechError, VoiceSettings, synthesize_narration
 from .workflow_fixtures import fixture_evidence, fixture_explanation, fixture_intent, prompt_money
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -132,6 +135,20 @@ def _mcp(server, tool, user_id, args=None):
         raise ApiError(504, "tool_timeout", "The requested tool timed out. Try again.") from None
     except (ValueError, KeyError, IndexError, OSError, SubprocessError):
         raise ApiError(503, "tool_unavailable", "The requested tool is unavailable.") from None
+
+
+def _archive_case(user_id, case_id, *, detail=None):
+    if not os.getenv("S3_BUCKET", "").strip():
+        return
+    try:
+        if detail is None:
+            detail = _mcp("lifeledger", "get_case", user_id, {"case_id": case_id})
+        case = detail["case"]
+        CaseStorage.open(user_id, case["id"]).archive_evidence_snapshot(case)
+    except (ApiError, StorageError):
+        # Verification is already committed. An owned provenance request can
+        # reconstruct the snapshot from PostgreSQL when storage is available.
+        logger.warning("Evidence archive unavailable for case %s", case_id)
 
 
 def _require_demo_mail(user_id):
@@ -249,6 +266,53 @@ def list_cases(user_id: CurrentUser):
 @app.get("/api/cases/{case_id}")
 def get_case(case_id: str, user_id: CurrentUser):
     return _workflow_response(_mcp("lifeledger", "get_case", user_id, {"case_id": case_id}))
+
+
+@app.post("/api/cases/{case_id}/provenance")
+def case_provenance(case_id: str, user_id: CurrentUser, _item: StrictRequest | None = None):
+    case = _mcp("lifeledger", "get_case", user_id, {"case_id": case_id})["case"]
+    try:
+        storage = CaseStorage.open(user_id, case["id"])
+        digest = storage.archive_evidence_snapshot(case)
+        if digest is None:
+            raise ApiError(404, "provenance_missing", "This case has no evidence or verification snapshot.")
+        download = storage.provenance_url(digest)
+    except StorageError:
+        raise ApiError(503, "storage_unavailable", "Evidence storage is unavailable.") from None
+    return {"provenance_url": download.url, "sha256": digest, "expires_in": download.expires_in}
+
+
+@app.post("/api/cases/{case_id}/explain-audio")
+def explain_audio(case_id: str, user_id: CurrentUser, _item: StrictRequest | None = None):
+    detail = _mcp("lifeledger", "get_case", user_id, {"case_id": case_id})
+    case, proof = detail["case"], detail["proofgap"]
+    simulated = case["source_type"] == "Gmail fixture" or bool(proof and proof.get("simulated"))
+    status = proof.get("verification_status") if proof else None
+    response = {"audio_available": False, "verification_status": status, "simulated": simulated}
+    if proof is None:
+        return {**response, "text": "No verification result is available for this case yet.",
+                "error_code": "proofgap_unavailable"}
+    # Only the saved deterministic decision and the case category determine the
+    # spoken explanation. No request text, raw evidence, or provider claims enter TTS.
+    narration_proof = {**proof, "simulated": simulated,
+                       "real_case_can_close": proof.get("real_case_can_close", False) and not simulated}
+    try:
+        text = generate_case_narration_text({"category": case["category"]}, narration_proof)
+    except AIInputValidationError:
+        return {**response, "text": "The saved verification result is available in the case details.",
+                "error_code": "audio_unavailable"}
+    try:
+        voice = VoiceSettings.from_env()
+        storage = CaseStorage.open(user_id, case["id"])
+        narration_hash = voice.narration_hash(text)
+        download = storage.cached_audio(narration_hash)
+        cached = download is not None
+        if not cached:
+            download = storage.upload_audio_and_sign(narration_hash, synthesize_narration(text, voice))
+    except (SpeechError, StorageError):
+        return {**response, "text": text, "error_code": "audio_unavailable"}
+    return {**response, "audio_available": True, "audio_url": download.url, "text": text,
+            "expires_in": download.expires_in, "cached": cached}
 
 
 @app.post("/api/cases")
@@ -376,6 +440,7 @@ def _apply_fixture_check(request, user_id, case_id, evidence):
     detail = _mcp("lifeledger", "apply_fixture_evidence", user_id, {
         "case_id": case_id, "evidence": evidence, "request_id": request.state.request_id,
     })
+    _archive_case(user_id, case_id, detail=detail)
     return detail
 
 
@@ -403,6 +468,7 @@ def _track_request(request, item, user_id, intent, intent_source, existing):
             "source_type": "Gmail fixture", "source_ref": "user",
             "fixture_evidence": evidence, "request_id": request.state.request_id,
         })
+        _archive_case(user_id, detail["case"]["id"], detail=detail)
     return _workflow_response(detail, intent_source=intent_source)
 
 
@@ -418,8 +484,10 @@ def check_case_evidence(request: Request, case_id: str, user_id: CurrentUser, it
 
 @app.post("/api/cases/{case_id}/evidence/{evidence_id}/verify")
 def verify_case_evidence(case_id: str, evidence_id: str, user_id: CurrentUser, _item: StrictRequest | None = None):
-    return _mcp("lifeledger", "verify_fixture_evidence", user_id,
-                {"case_id": case_id, "evidence_id": evidence_id})
+    result = _mcp("lifeledger", "verify_fixture_evidence", user_id,
+                  {"case_id": case_id, "evidence_id": evidence_id})
+    _archive_case(user_id, case_id)
+    return result
 
 
 @app.post("/api/cases/{case_id}/approvals", status_code=201)
@@ -444,6 +512,8 @@ def confirm_receipt(case_id: str, item: ReceiptConfirmation, user_id: CurrentUse
     _require_fixture_case(case)
     result = _mcp("lifeledger", "verify_completion", user_id, {"case_id": case_id, "user_confirmed": True})
     detail = _mcp("lifeledger", "get_case", user_id, {"case_id": case_id})
+    if result["verified"]:
+        _archive_case(user_id, case_id, detail=detail)
     detail["proofgap"] = result["proofgap"]
     return {**_workflow_response(detail), "verified": result["verified"]}
 
@@ -465,6 +535,7 @@ def discover(request: Request, user_id: CurrentUser, _item: StrictRequest | None
             "order_id": email["order_id"], "amount_minor": email["amount"] * 100, "currency": "INR",
         },
     })
+    _archive_case(user_id, result["case_id"])
     return {**result, "source": email, "simulated": True}
 
 
@@ -473,8 +544,10 @@ def check(request: Request, item: Followup, user_id: CurrentUser):
     _mcp("lifeledger", "get_case", user_id, {"case_id": item.case_id})
     email = _fixture_mail(request, user_id, "check_refund_update", {"scenario": item.scenario},
                           case_id=item.case_id)["email"]
-    return _mcp("lifeledger", "record_followup_check", user_id,
-                {"case_id": item.case_id, "email": email})
+    result = _mcp("lifeledger", "record_followup_check", user_id,
+                  {"case_id": item.case_id, "email": email})
+    _archive_case(user_id, item.case_id)
+    return result
 
 
 @app.post("/api/demo/draft")
@@ -489,8 +562,10 @@ def review(item: Review, user_id: CurrentUser):
 
 @app.post("/api/demo/verify")
 def verify(item: CaseId, user_id: CurrentUser):
-    return _mcp("lifeledger", "verify_completion", user_id,
-                {"case_id": item.case_id, "user_confirmed": True})
+    result = _mcp("lifeledger", "verify_completion", user_id, {"case_id": item.case_id, "user_confirmed": True})
+    if result["verified"]:
+        _archive_case(user_id, item.case_id)
+    return result
 
 
 @app.post("/api/demo/reset")
@@ -533,10 +608,12 @@ def _run_followup_job(request, claim):
             request, claim.user_id, claim.order_id, followup=True, case_id=claim.case_ref,
             query_hint=claim.query_hint, extraction=extraction,
         )
-        _mcp("lifeledger", "finish_followup_attempt", claim.user_id, {
+        result = _mcp("lifeledger", "finish_followup_attempt", claim.user_id, {
             "case_id": claim.case_ref, "job_id": str(claim.job_id), "attempt_id": str(claim.attempt_id),
             "request_id": request.state.request_id, "evidence": evidence, "extraction": extraction,
         })
+        if result["status"] == "succeeded":
+            _archive_case(claim.user_id, claim.case_ref)
     except ApiError as exc:
         settle_failure(claim, exc.code)
     except SQLAlchemyError:

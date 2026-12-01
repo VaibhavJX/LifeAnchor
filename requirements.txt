@@ -10,3 +10,4 @@ argon2-cffi>=23.1,<26
 PyJWT>=2.10,<3
 email-validator>=2.2,<3
 google-genai==3.6.1
+boto3>=1.36,<2

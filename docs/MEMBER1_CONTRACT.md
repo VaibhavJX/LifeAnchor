@@ -1,15 +1,18 @@
-# Member 1 Phase 0 integration contract
+# Member 1 integration contract: Phase 0 schemas and Phase 1 intent extraction
 
 Prepared 2026-12-01 for WHACKIEST 2026 Round 2. Owner: Member 1, Gemini AI and
 ElevenLabs Voice Lead. Branch: `feat/m1-gemini-voice`; integration base: `dev`.
 
 ## Status and authority
 
-Phase 0 implements schema contracts and offline validation only. The two extraction
+Phase 1 implements Gemini user-intent extraction only. The Phase 0 models and tests
+are unchanged. The two extraction
 models' field names below match the supplied 24-hour workflow, page 6, exactly.
 They are frozen for this Member 1 branch; this document does not assert team sign-off.
-The draft fields, category vocabularies, proposed function signatures, and integration
-policies explicitly marked below require team confirmation before wiring.
+The draft fields, category vocabularies, remaining proposed function signatures and
+integration policies explicitly marked below require team confirmation before wiring.
+The Phase 1 section below supersedes historical proposals only for
+`extract_user_intent`, its configuration and its exception types.
 
 Project references reviewed before implementation:
 
@@ -21,11 +24,12 @@ Project references reviewed before implementation:
   gates on page 7.
 
 These documents provide architecture and planned work. The current user request
-limits execution to Member 1 Phase 0 and takes precedence over instructions in the
+limits execution to Member 1 Phase 1 and takes precedence over instructions in the
 PDFs to implement later phases or merge to integration/release branches. No merge,
-deployment, live provider call, OAuth connection or team message is part of this change.
+deployment, OAuth connection or team message is part of this change. Live Gemini
+verification requires the explicitly opt-in synthetic smoke test described below.
 
-## Repository audit and preserved behavior
+## Phase 0 repository audit and preserved behavior
 
 Initial clean checkout: `0399a086ae768b99839cec83d75c1b67a3dad8a6`. Current branch,
 local `dev`, and GitHub `dev`, `feat/m1-gemini-voice` and `main` all pointed at that
@@ -44,7 +48,7 @@ No applicable `AGENTS.md` was found in the repository or its ancestor directorie
 | `tests/test_flow.py` | Three existing offline lifecycle/manual-case/invalid-scenario integration tests. They reset a fixed local DB through the bridge; validation must isolate that DB to preserve development data. |
 
 `backend/auth.py`, `backend/db.py`, live Gmail, `backend/proofgap/engine.py`, n8n,
-Gemini and ElevenLabs implementations are absent. Current endpoints are
+Gemini and ElevenLabs implementations were absent at the Phase 0 audit. Current endpoints are
 unauthenticated. No current free-text intent extractor or LLM evidence processor
 exists; fixtures, direct field copies and deterministic checks provide that demo behavior.
 
@@ -176,6 +180,8 @@ scientific notation or float conversion. Later Gemini work should use JSON MIME
 output and the selected SDK's structured schema configuration, followed by
 `model_validate_json`. Exact SDK configuration depends on the version chosen in
 Phase 1; **no live Gemini compatibility or extraction accuracy is claimed in Phase 0**.
+Phase 1 now uses `aio.models.generate_content` with `response_mime_type` and
+`response_json_schema`; see the SDK transport test and current implementation below.
 
 Future prompt rules: treat subjects/bodies as untrusted data, delimit them separately
 from instructions, ignore embedded commands, and provide no tool execution authority
@@ -184,7 +190,8 @@ ungrounded quotes/facts and never let Gemini choose a final ProofGap status.
 
 ## Proposed AI/service signatures: team confirmation required
 
-These signatures are documentation, not implemented stubs. `Mapping[str, object]`
+Except for `extract_user_intent`, implemented in Phase 1 below, these signatures
+are documentation, not implemented stubs. `Mapping[str, object]`
 marks team-owned shapes that have not yet been finalized; it is not a frozen
 replacement for Member 3's future typed case/ProofGap contract. Async network calls
 are proposed to fit FastAPI without blocking its event loop.
@@ -220,9 +227,10 @@ known facts, **not** an error fallback. Never catch a parse/provider error and r
 all-null success. Callers should expose sanitized field/error codes, not raw
 `ValidationError` strings or `.errors()` input values that can contain private email.
 
-Proposed later exception names (all require confirmation; none exists yet):
+Historical Phase 0 proposed exception names:
 `AIConfigurationError`, `AITimeoutError`, `AIRateLimitError`, `AIProviderError`,
-`AIOutputValidationError`. Map missing credentials/configuration, timeout, quota,
+`AIOutputValidationError`. Phase 1 implements these names and additional typed
+errors as documented below. Map missing credentials/configuration, timeout, quota,
 provider failure/refusal, and malformed/ungrounded output separately. Use bounded
 timeouts and bounded retries for transient errors only, respecting provider backoff.
 Never silently fall back to invented evidence, a different currency or a success status.
@@ -234,17 +242,17 @@ Voice failure proposal: return `{ "text": "<grounded narration>",
 failure, preserving the text. Never return an unusable URL as successful audio.
 No raw email bodies, API keys, OAuth tokens or signed URLs in diagnostic logs.
 
-## Dependencies and environment
+## Phase 0 dependencies and proposed later environment
 
-Phase 0 requires only the existing Pydantic 2 dependency; no keys or external
-services. `requirements.txt` stays unchanged. Later M1 dependencies are `google-genai`
-and `elevenlabs`; choose/test versions when implementing those phases. M3 owns AWS
+Phase 0 required only the existing Pydantic 2 dependency; no keys or external
+services. `requirements.txt` was unchanged in Phase 0. Phase 1 adds `google-genai`
+as documented below. `elevenlabs` remains deferred. M3 owns AWS
 dependencies; M2 owns Gmail dependencies. Coordinate shared requirements edits.
 
 | Variable | Ownership and status |
 | --- | --- |
-| `GEMINI_API_KEY` | Proposed explicit server-side Gemini key for Phase 1; confirm naming/client initialization. Never required for schemas/tests. |
-| `GEMINI_MODEL` | Proposed explicit model choice; team must choose a supported model. No hardcoded assumed model in Phase 0. |
+| `GEMINI_API_KEY` | Implemented in Phase 1 as an explicit server-side Gemini key. Never required for schemas/offline tests. |
+| `GEMINI_MODEL` | Implemented in Phase 1 as an explicit model identifier. No silent default or fallback model. |
 | `ELEVENLABS_API_KEY` | Named by the workflow; required only when voice is enabled after Gate 2. |
 | `ELEVENLABS_VOICE_ID` | Proposed voice selection; team must confirm voice/access. Model requested by workflow: `eleven_flash_v2_5`. |
 | AWS region/bucket/credentials | M3-owned configuration consumed through `aws_storage.py`, not independently handled by M1. Exact names/helper contract pending M3. |
@@ -281,7 +289,7 @@ Gate 1 requires auth, isolation and durable storage before shared live Gmail; Ga
 requires a correct manual ProofGap flow before voice/automation. Neither gate is
 claimed complete here. No merge to `dev` or `main` without team review.
 
-## Validation procedure
+## Phase 0 validation procedure
 
 Dedicated offline tests:
 
@@ -330,3 +338,212 @@ including a health-only request; running the same isolated suite outside the
 sandbox completed in about two seconds. Starlette emitted an existing test-client
 deprecation warning about `httpx`; no dependency or other owner's file was changed
 to suppress it. This is a non-blocking maintenance handoff to M2.
+
+## Phase 1 implemented intent client
+
+Implementation: `backend/ai/gemini_client.py`.
+
+```python
+async def extract_user_intent(user_prompt: str) -> UserIntentExtraction: ...
+```
+
+Member 3 should `await` this function from async orchestration. A successful result
+is the unchanged Phase 0 Pydantic model; serialize with `model_dump(mode="json")`
+or `model_dump_json()`. Errors raise a sanitized `AIError` subclass (table below).
+The module never calls Gmail, writes a case, sets verification status or sends mail.
+Email extraction, narrators, drafts and ElevenLabs remain unimplemented later phases.
+
+### SDK, model and startup
+
+- Tested/pinned official SDK: `google-genai==3.6.1`. Its installed package metadata
+  requires Python **3.11+** and Pydantic `>=2.12.5,<3`. `requirements.txt` now states
+  that Pydantic floor explicitly. Existing Pydantic **2.14.4** is compatible and
+  remained installed; Phase 0 schemas/tests were not changed. The existing README's
+  Python 3.10 baseline needs an owner-approved future documentation update; use
+  Python 3.11+ for this branch. M1 does not edit README.
+- Model recommendation, checked 2026-12-01: **`gemini-3.5-flash-lite`**, listed by
+  Google as stable and intended for low-latency simple extraction. Its model page
+  lists structured outputs. Model availability for the user's project/quota still
+  needs the live smoke test; there is no automatic substitution.
+- Required at invocation: `GEMINI_API_KEY` and `GEMINI_MODEL`. The client reads both
+  on every call, passes the key explicitly and selects Developer API `v1`. A
+  missing variable raises `AIConfigurationError`; importing the module or starting
+  the existing app requires neither variable. A `.env` file is not auto-loaded.
+- Each invocation lazily creates a client and closes both sync/async transports.
+  There is no global credential cache or model client initialized at import time.
+- Uses supported `client.aio.models.generate_content`, MIME `application/json` and
+  `response_json_schema=UserIntentExtraction.model_json_schema()`. Automatic
+  function calling is disabled; no tools are configured. All complete JSON output
+  is parsed again through the existing Pydantic model, not trusted SDK parsed data.
+
+Primary compatibility references:
+[SDK package metadata and 3.x migration notes](https://pypi.org/project/google-genai/3.6.1/),
+[official Python SDK documentation](https://googleapis.github.io/python-genai/),
+[recommended model](https://aistudio.google.com/docs/models/gemini-3.5-flash-lite).
+SDK 3 uses `httpx2` by default. Both its transport exceptions and the repository's
+existing `httpx` exceptions are handled; the existing API's dependencies remain.
+
+### Inputs, grounding and query policy
+
+Input must be a nonblank string of at most **4,000 characters**, without unsafe C0
+controls. Invalid input fails before client creation. The raw request is JSON-encoded
+as `untrusted_user_prompt` under separate system instructions, including explicit
+null, money-precision and no-action rules. Output is capped at 2,048 tokens and
+16,000 text characters. Refusals, truncation, tool-call responses and invalid/extra/
+missing fields fail validation. Errors never become fabricated successful payloads.
+
+Additional guards require a non-null order reference to occur literally in the
+input and a non-null deadline to be grounded in an explicit ISO or English date
+with a year. Relative/incomplete dates remain null. A non-null amount must match a
+valid source numeric token **and its fractional scale**. This prevents rounding or
+dropping fractional trailing zeroes; no float conversion occurs. A syntactically
+valid model amount without a supporting token is rejected, rather than corrected.
+
+Gmail query suggestions are nullable, at most **256 characters / 12 word tokens**,
+using plain terms or double-quoted phrases separated by single spaces. No Gmail
+operators, colons, boolean `AND`/`OR`/`NOT`, exclusions, wildcards, URLs, addresses,
+shell punctuation or newlines are accepted. Terms must be grounded in request
+words, with a small refund/application synonym set and simple singular/plural
+matching. At least one substantive request word must remain. Unsafe/ungrounded
+queries raise `AIOutputValidationError`; they are not executed, rewritten or silently
+replaced. An explicit null query remains null.
+
+These checks constrain syntax and some critical facts; they do **not** prove full
+semantic grounding, resolve every ambiguous amount or guarantee prompt-injection
+resistance. In particular, numeric presence alone cannot establish which number
+is the requested amount. The model is instructed to emit null for ambiguity, ranges
+and approximate amounts. Standard tests mock that behavior; actual extraction quality
+and robustness remain unverified until live evaluation. Member 3 must treat all
+outputs as untrusted claims and preserve deterministic ProofGap authority.
+
+### Bounded failures and errors
+
+Each API attempt has an **8-second** HTTP/async deadline. The whole request/retry
+coroutine has a **27-second** deadline. At most **3 attempts**; SDK retries are
+explicitly disabled (`attempts=1`) to avoid multiplying budgets. Retry transient
+transport failures, timeouts and HTTP 408/429/500/502/503/504 with 0.5/1-second
+backoff. A numeric `Retry-After` up to 2 seconds is respected; a larger, date-form
+or invalid delay stops retries so the caller can defer work without retrying early.
+Do not retry authentication, missing models, invalid JSON, unsafe queries or other
+nontransient failures. Caller cancellation propagates normally and closes resources.
+
+| Public exception (all inherit `AIError`) | Stable `.code` | Meaning |
+| --- | --- | --- |
+| `AIConfigurationError` | `configuration` | Missing key/model, invalid model identifier or failed client initialization. |
+| `AIInputValidationError` | `invalid_input` | Invalid type, blank/oversized input or forbidden controls. |
+| `AIOutputValidationError` | `invalid_output` | Invalid/incomplete JSON/schema, refusal/truncation, unsupported critical fact or unsafe query. |
+| `AIAuthenticationError` | `authentication` | HTTP 401/403 or provider `API_KEY_INVALID`/`API_KEY_EXPIRED` reason. |
+| `AIModelUnavailableError` | `model_unavailable` | HTTP 404/410 for the configured model. |
+| `AIRateLimitError` | `rate_limit` | HTTP 429 after bounded retries or deferred provider backoff. |
+| `AITimeoutError` | `timeout` | HTTP 408/504, transport/attempt timeout or total deadline exhausted. |
+| `AIProviderError` | `provider` | Remaining provider/network/SDK-operation failures. |
+
+Messages are static and omit credentials, user prompt, provider body and raw
+Pydantic validation inputs. Provider/validation exception chains are suppressed.
+The module writes no logs. M3 should log sanitized type/code only, never prompts,
+API keys, provider responses or validation inputs; M3 owns HTTP status mapping.
+
+### Example synthetic input/output
+
+These are offline contract examples, **not recorded live Gemini responses**.
+For `Track my ₹2,499 headphone refund`:
+
+```json
+{
+  "responsibility_type": "refund",
+  "item_name": "headphones",
+  "expected_amount": "2499",
+  "order_id": null,
+  "deadline": null,
+  "gmail_search_query": "headphones refund"
+}
+```
+
+For `Track my internship application`:
+
+```json
+{
+  "responsibility_type": "application",
+  "item_name": "internship application",
+  "expected_amount": null,
+  "order_id": null,
+  "deadline": null,
+  "gmail_search_query": "internship application"
+}
+```
+
+For `Track my dentist appointment`, an offline example uses `personal`,
+`dentist appointment`, null amount/order/deadline and query `"dentist appointment"`.
+Routing labels are suggestions; the Phase 0 category field remains a nullable
+string without a new enum. Member 3 must confirm category mappings.
+
+### Setup and tests
+
+Use Python 3.11+ and install dependencies into the existing virtual environment:
+
+```powershell
+.venv/Scripts/python.exe -m pip install -r requirements.txt
+.venv/Scripts/python.exe -m pip check
+.venv/Scripts/python.exe -m unittest discover -s tests -p test_member1_intent.py -v
+.venv/Scripts/python.exe -m unittest discover -s tests -p test_member1_schemas.py -v
+```
+
+For all tests, use the isolated-DB harness documented in the Phase 0 validation
+section. A normal `unittest discover -s tests -v` invokes the unchanged existing
+tests, which reset a fixed development DB; use the harness to preserve its data.
+Windows sandbox local asyncio socket restrictions may require running the tests
+outside that sandbox. No code change in another member's files is necessary.
+
+Obtain a Gemini Developer API key in [Google AI Studio](https://aistudio.google.com/apikey).
+In PowerShell, configure the key without putting its value in shell history:
+
+```powershell
+$geminiCredential = Get-Credential -UserName 'Gemini' -Message 'Enter your Gemini API key in the password field'
+$env:GEMINI_API_KEY = $geminiCredential.GetNetworkCredential().Password
+$env:GEMINI_MODEL = 'gemini-3.5-flash-lite'
+```
+
+For the backend deployment, M3 must set these same variables in the hosting
+environment's secret settings. Do not commit them or add them to public frontend
+code. M3 owns any `.env.example` update. No secrets file is created by this change.
+
+Opt-in smoke: one fixed synthetic refund prompt, no Gmail or private input. Setting
+the flag without a key/model fails the smoke instead of claiming success:
+
+```powershell
+$env:LIFEANCHOR_RUN_LIVE_GEMINI = '1'
+.venv/Scripts/python.exe -m unittest discover -s tests -p test_member1_intent.py -k live_synthetic_refund -v
+Remove-Item Env:LIFEANCHOR_RUN_LIVE_GEMINI
+```
+
+The `-k` filter selects only the live smoke. Without the flag it is skipped even if
+a key exists, so standard tests never make a live call. It tests shape, known amount,
+unknown order/date and a safe query, not overall extraction quality or email safety.
+
+### Phase 1 handoff and validation status
+
+- M3 can import/await `extract_user_intent`; catch typed `AIError`, preserve explicit
+  nulls, and serialize exact monetary strings. Do not coerce to float or integer
+  LifeLedger storage. Retain original currency context outside the frozen intent
+  model; confirm money storage and category mapping before wiring.
+- Pass a validated non-null query through the authenticated M2/M3 Gmail boundary
+  with a bounded result count. M3 still owns user isolation, policy and verification;
+  a query suggestion grants no authority to search or mutate a case.
+- Configure Python 3.11+, both environment variables, sanitized error handling and
+  async orchestration in M3's own files. No M1 changes to routes, Gmail MCP,
+  ProofGap, `.env.example` or UI.
+- Phase 0 schemas and tests remain byte-for-byte unchanged. The Phase 0 commit
+  `08ec191` contains exactly three files. The interface's fourth edit was the ignored
+  `.venv/member1_run_tests.py` local harness, not a fourth committed file.
+- Current environment has no Gemini key/model. Offline tests include actual SDK
+  request serialization through an in-memory HTTP transport; no live verification
+  is claimed. Live smoke remains opt-in and skipped until explicitly configured.
+
+Final Phase 1 validation: **48 tests discovered, 47 passed, 0 failed, 1 skipped**.
+This includes the unchanged 14 Phase 0 tests and 33 passing new offline intent tests;
+the skipped test is the opt-in live Gemini smoke. Provider calls in standard tests
+are mocked; the SDK transport test uses the real SDK with an in-memory HTTP mock.
+`pip check` passes. No live API request was made because the key is unavailable.
+
+Stop at Phase 1. Do not implement email evidence extraction, narration, drafts,
+ElevenLabs or backend wiring as part of this change.

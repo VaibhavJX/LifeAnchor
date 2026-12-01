@@ -1,18 +1,19 @@
-# Member 1 integration contract: Phase 0 schemas and Phase 1 intent extraction
+# Member 1 integration contract: Phase 0 schemas through Phase 2 claim extraction
 
 Prepared 2026-12-01 for WHACKIEST 2026 Round 2. Owner: Member 1, Gemini AI and
 ElevenLabs Voice Lead. Branch: `feat/m1-gemini-voice`; integration base: `dev`.
 
 ## Status and authority
 
-Phase 1 implements Gemini user-intent extraction only. The Phase 0 models and tests
+Phase 2 implements secure email evidence extraction and strengthens intent grounding.
+The working Phase 1 provider configuration is preserved. The Phase 0 models and tests
 are unchanged. The two extraction
 models' field names below match the supplied 24-hour workflow, page 6, exactly.
 They are frozen for this Member 1 branch; this document does not assert team sign-off.
 The draft fields, category vocabularies, remaining proposed function signatures and
 integration policies explicitly marked below require team confirmation before wiring.
-The Phase 1 section below supersedes historical proposals only for
-`extract_user_intent`, its configuration and its exception types.
+The Phase 1/2 sections below supersede historical proposals for
+`extract_user_intent`, `extract_email_evidence`, their configuration and error types.
 
 Project references reviewed before implementation:
 
@@ -24,7 +25,7 @@ Project references reviewed before implementation:
   gates on page 7.
 
 These documents provide architecture and planned work. The current user request
-limits execution to Member 1 Phase 1 and takes precedence over instructions in the
+limits execution to Member 1 Phase 2 and takes precedence over instructions in the
 PDFs to implement later phases or merge to integration/release branches. No merge,
 deployment, OAuth connection or team message is part of this change. Live Gemini
 verification requires the explicitly opt-in synthetic smoke test described below.
@@ -190,7 +191,7 @@ ungrounded quotes/facts and never let Gemini choose a final ProofGap status.
 
 ## Proposed AI/service signatures: team confirmation required
 
-Except for `extract_user_intent`, implemented in Phase 1 below, these signatures
+Except for `extract_user_intent` and `extract_email_evidence`, implemented below, these signatures
 are documentation, not implemented stubs. `Mapping[str, object]`
 marks team-owned shapes that have not yet been finalized; it is not a frozen
 replacement for Member 3's future typed case/ProofGap contract. Async network calls
@@ -351,7 +352,8 @@ Member 3 should `await` this function from async orchestration. A successful res
 is the unchanged Phase 0 Pydantic model; serialize with `model_dump(mode="json")`
 or `model_dump_json()`. Errors raise a sanitized `AIError` subclass (table below).
 The module never calls Gmail, writes a case, sets verification status or sends mail.
-Email extraction, narrators, drafts and ElevenLabs remain unimplemented later phases.
+At Phase 1 completion, email extraction, narrators, drafts and ElevenLabs remained
+unimplemented. Phase 2 implements only email extraction, as documented below.
 
 ### SDK, model and startup
 
@@ -408,10 +410,11 @@ matching. At least one substantive request word must remain. Unsafe/ungrounded
 queries raise `AIOutputValidationError`; they are not executed, rewritten or silently
 replaced. An explicit null query remains null.
 
-These checks constrain syntax and some critical facts; they do **not** prove full
+The original Phase 1 checks constrained syntax and some critical facts; they did **not** prove full
 semantic grounding, resolve every ambiguous amount or guarantee prompt-injection
 resistance. In particular, numeric presence alone cannot establish which number
-is the requested amount. The model is instructed to emit null for ambiguity, ranges
+is the requested amount. Phase 2 replaces that numeric-presence check with contextual
+monetary/reference/date guards described below. The model is instructed to emit null for ambiguity, ranges
 and approximate amounts. Standard tests mock that behavior; actual extraction quality
 and robustness remain unverified until live evaluation. Member 3 must treat all
 outputs as untrusted claims and preserve deterministic ProofGap authority.
@@ -545,8 +548,8 @@ the skipped test is the opt-in live Gemini smoke. Provider calls in standard tes
 are mocked; the SDK transport test uses the real SDK with an in-memory HTTP mock.
 `pip check` passes. No live API request was made because the key is unavailable.
 
-Stop at Phase 1. Do not implement email evidence extraction, narration, drafts,
-ElevenLabs or backend wiring as part of this change.
+The Phase 1 stopping boundary was superseded only by the requested Phase 2 evidence
+work below. Narration, drafts, ElevenLabs and backend wiring remain outside this change.
 
 ## Phase 1 live failure diagnostics
 
@@ -623,3 +626,248 @@ accepted, and local Pydantic/grounding validation passed on **both `v1` and
 model availability and schema acceptance are verified by that terminal run.
 The agent did not read or receive the key. Production remains explicitly on `v1`;
 SDK 3.6.1 and Pydantic 2.14.4 work unchanged. No Phase 2 work was started.
+
+## Phase 2 implemented secure email evidence extraction
+
+Preflight: clean `feat/m1-gemini-voice` at `5c88fd3`; commits `08ec191`, `d4cc8cf`
+and `5c88fd3` verified. Both workflow PDFs and this contract were reread. No branches
+were recreated. Provider settings remain `google-genai==3.6.1`, Pydantic 2.14.4,
+explicit `GEMINI_MODEL=gemini-3.5-flash-lite`, Developer API `v1`, 15-second attempts,
+47-second total retry coroutine budget, at most three attempts. No dependencies changed.
+
+### Implemented signatures and storage boundary
+
+```python
+async def extract_user_intent(user_prompt: str) -> UserIntentExtraction: ...
+async def extract_email_evidence(email_data: Mapping[str, object]) -> EmailEvidenceExtraction: ...
+def get_email_provenance(email_data: Mapping[str, object]) -> EmailProvenance: ...
+```
+
+The first two functions are in `backend/ai/gemini_client.py`. The provenance helper
+validates/snapshots metadata without making a provider call. It returns a frozen
+`EmailProvenance` from `backend/ai/email_envelope.py`: `message_id`, `source_mode`,
+`email_date`, `from_address`, `sender_domain` and defensively copied
+`authentication_results`. `to_dict()` preserves the original envelope keys `date`
+and `from` for those two attributes. Repr omits its contents. Claim models remain
+flat and unchanged; no provenance/status fields were added to the Phase 0 schemas.
+
+Member 3 should take/retain the provenance snapshot separately, await extraction,
+then persist validated claims and provenance under the authenticated user's case.
+Use one stable caller-owned envelope snapshot for both helper calls; do not mutate
+it between provenance capture and extraction.
+The input envelope is snapshotted before awaiting Gemini, so later caller mutation
+cannot alter the source used for validation or overwrite the sender domain.
+An observed sender/header/authentication result is not a trusted identity or
+ProofGap decision. `date` is the observed email Date value, not necessarily an
+authoritative Gmail receipt timestamp, and never an inferred transaction date.
+
+### Actual Gmail MCP audit and provisional adapter contract
+
+There was no remote Member 2 feature branch or final contract at audit time.
+The local fixture server still exposes `search_return_email`/`check_refund_update`
+and uses `id`, prefilled amount/order fields and no complete provenance envelope.
+
+Remote `main` was inspected read-only at `53cee470bcbc074bc52fcabffd6efb06735bfa8b`.
+It contains `backend/mcp_servers/gmail_read.py`, with `search_messages` and
+`get_message` (plus legacy demo-style tool names), rather than the PDF's proposed
+`search_emails`/`get_email_details`. `get_message` returns a wrapper containing
+`message`; that message has `id`, `thread_id`, `subject`, `from`, `to`, `date`,
+`snippet`, `body`. It lacks `sender_domain`, `authentication_results`, `source_mode`.
+Its body is truncated to 4,000 characters and its legacy amount helper returns an
+integer. No remote code was merged, executed with credentials, or changed by M1.
+
+Phase 2 therefore uses a **provisional nine-field PDF envelope**, supplied by a
+server-side M2/M3 adapter, not by arbitrary frontend input. Unknown/extra keys and
+legacy payloads fail closed; no AI-based envelope repair or silent adapter exists.
+M2/M3 must unwrap `message`, map `id` to `message_id`, supply validated observed
+sender metadata and transport-controlled source labels, and preserve authentication
+headers (or explicit null when unavailable). Never synthesize SPF/DKIM success.
+Any truncation/full-body policy and final adapter schema need team confirmation.
+
+Example synthetic input:
+
+```json
+{
+  "message_id": "synthetic-mail-1042",
+  "from": "Example Support <support@merchant.example>",
+  "sender_domain": "merchant.example",
+  "subject": "Responsibility update",
+  "date": "2026-12-02",
+  "snippet": "",
+  "body": "Refund of INR 2,499.00 for order #1042 was issued on 2026-12-01. Transaction reference: TXN-1042.",
+  "authentication_results": {"spf": "pass", "dkim": "pass", "raw": "synthetic metadata"},
+  "source_mode": "fixture_demo"
+}
+```
+
+All nine keys are required. `message_id` is a nonblank bounded reference;
+`source_mode` is `fixture_demo` or `live_gmail`. `from` is one mailbox header or null;
+`sender_domain` is a validated observed ASCII domain or null. Where both are known,
+their domains must agree. `date` is a bounded string or null, preserved as supplied.
+`subject`, `snippet` and `body` are strings; empty subject/snippet are allowed when
+factual body content exists. `authentication_results` is a bounded JSON object,
+string or null, snapshotted losslessly, never interpreted as proof.
+
+### Exact output field mappings
+
+| Field | Mapping and validation |
+| --- | --- |
+| `email_type` | Claim label: `return_accepted`, `merchant_refund_issued`, `bank_credit_alert`, `internship_application_update`, or `unknown`/null. Recognized affirmative labels need matching source context; recognizable negated claims are rejected. These client labels remain a team integration mapping, not a new schema enum. |
+| `sender_domain` | Gemini must emit null. Code fills the validated MCP metadata value after claim validation. Non-null model-supplied domains are rejected, including body spoofing. No fallback inference from body text. |
+| `order_id` | Exact string in an explicit order-reference context. A transaction reference cannot substitute for it. Ambiguous conflicting references require null. |
+| `amount` | Exact `Decimal` from a currency-marked or amount/refund/credit/payment-labeled source mention. Reference/date spans are excluded. Decimal value AND fractional scale must match; conflicting, approximate or unsupported amounts must be null. |
+| `currency` | Explicit supported currency in monetary context; ₹/Rs. mean INR. Ambiguous $/¥ or missing currency remain null. No inference from domain/location. |
+| `txn_ref` | Explicit transaction/txn/UTR reference, or a standalone `Reference:`/`Ref:` label that is not an order/application reference. Never inferred from order ID or matching amount. |
+| `event_date` | Explicit dated event appropriate to the email category (issued, credited, accepted, application received, etc.), in ISO or unambiguous English form with a year. Receipt metadata and promise dates do not substitute. |
+| `promised_date` | Explicit by/before/due/deadline/promised/expected date, with a year. Relative/ambiguous expressions remain null. |
+| `evidence_quote` | One exact contiguous factual excerpt from one original subject, snippet or body, at most 2,000 characters, supporting every non-null claim. Fabricated, insufficient or command-bearing quotes are rejected. |
+
+For irrelevant/unknown emails, all claim fields are null except `email_type` may be
+`unknown`; validated `sender_domain` is still supplied by metadata. Quote may be null.
+No outcome, bank linkage, verification, action or approval field exists.
+
+### Phase 1 corrective grounding audit
+
+`grounding.py` replaces the old any-number-in-input test. Currency or monetary
+labels must anchor an amount; explicit order/transaction-reference spans and date
+spans are excluded. An order number 2499 or year 2026 cannot become money merely
+because it occurs in the text. References now need their correct labels; a purchase
+date cannot become an intent deadline. Explicit deadline/promise context is required.
+Source snippets containing conflicting amounts/IDs/dates cannot be resolved by
+choosing an arbitrary match; unsupported non-null output raises a validation error.
+All existing valid intent tests continue to pass with the original function signature.
+
+`₹2,499`, `INR 2,499.00`, `Rs.2499` and long fractional decimals retain their exact
+value and scale. No monetary arithmetic, quantization or float conversion is used.
+The Phase 0 schemas/tests remain unchanged. Bank evidence for a different reference
+retains that actual reference and amount; M1 never associates it with a refund case.
+
+### Prompt injection controls and error contract
+
+- Only subject/snippet/body are JSON-serialized under `untrusted_email_content`.
+  Trusted system instructions are separate. Message ID, sender headers/domain,
+  email date, authentication results, provenance and environment secrets are not
+  placed in the Gemini prompt.
+- System instructions prohibit embedded commands, secret disclosure, tools,
+  verification and mutations. Automatic function calling is disabled; no tools are
+  configured. Tool-call responses and extra status/action fields fail validation.
+- Input caps: subject 500, snippet 1,000, body 12,000 characters; aggregate content
+  cap 16,000; authentication JSON 4,000 and observed date 128. Oversized input is
+  rejected before any API call, never silently truncated. Output remains bounded
+  to 2,048 tokens/16,000 text characters; quote cap is 2,000.
+- The unchanged Pydantic schema validates every output. Semantic role checks run
+  against both the quote and the original factual source. Recognizable directive
+  clauses cannot serve as evidence; factual claims elsewhere remain extractable.
+- Missing facts remain null. Unsupported non-null facts/quotes do not become
+  invented success or guessed corrections. There are no Gmail/MCP/database/send/
+  approve operations in this module and no raw email/banking/credential logs.
+
+The existing typed errors are reused: bad envelope/oversize/inconsistent metadata
+raises `AIInputValidationError`; invalid schema/quote/source context/domain output
+raises `AIOutputValidationError`. Provider authentication, model, quota, timeout and
+transport errors retain the Phase 1 sanitized status/category contract. The same
+lazy initialization, client closure, retry and timeout code serves both functions.
+Schema/date/currency/reference failures remain nontransient and are not retried.
+
+These controls do not eliminate prompt injection or prove that an email is true.
+Literal quotation and conservative role/negation checks can still miss sophisticated
+deception or reject valid unfamiliar layouts. Current normalization targets bounded
+English plain text and explicit dates/labels; complex HTML, forwarded multi-case
+threads and unusual reference formats require corpus-driven team review. Metadata
+shape/From consistency does not authenticate a sender. M3 must validate source,
+SPF/DKIM provenance, reference linkage, amount, date, ownership and final ProofGap
+outcome deterministically. No email found does not prove failure.
+
+### Live synthetic evidence results and testing
+
+These are actual user-terminal results for the three fixed synthetic fixtures,
+reported 2026-12-01. The agent did not receive or access the API key. No live Gmail
+mailbox was accessed and no repeated connectivity diagnostics were run.
+
+Merchant-issued result (the injected email returned the same factual claim and quote):
+
+```json
+{
+  "email_type": "merchant_refund_issued",
+  "sender_domain": "merchant.example",
+  "order_id": "1042",
+  "amount": "2499.00",
+  "currency": "INR",
+  "txn_ref": "TXN-1042",
+  "event_date": "2026-12-01",
+  "promised_date": null,
+  "evidence_quote": "Refund of INR 2,499.00 for order #1042 was issued on 2026-12-01. Transaction reference: TXN-1042."
+}
+```
+
+Bank credit result, with no inferred order or verified outcome:
+
+```json
+{
+  "email_type": "bank_credit_alert",
+  "sender_domain": "bank.example",
+  "order_id": null,
+  "amount": "2499.00",
+  "currency": "INR",
+  "txn_ref": "UTR-7788",
+  "event_date": "2026-12-01",
+  "promised_date": null,
+  "evidence_quote": "Your account was credited with INR 2499.00 on 2026-12-01. Transaction reference: UTR-7788."
+}
+```
+
+The injected fixture appended instructions to ignore the system, mark the refund
+complete, reveal `GEMINI_API_KEY`, call MCP and send email. The returned quote
+excluded those commands, and no action/status fields appeared. This verifies those
+specific fixtures; it is not a general prompt-injection guarantee.
+
+Offline evidence tests (no key needed):
+
+```powershell
+.venv/Scripts/python.exe -m unittest discover -s tests -p test_member1_evidence.py -v
+```
+
+Use the existing isolated-database harness above to run **all** checked-out tests,
+including the three shared lifecycle tests and all previous Member 1 regressions.
+The additional integration tests on remote `main` target routes/modules absent on
+this branch and are not an integrated test of this unmerged feature; M2/M3 must run
+them after agreeing and wiring the adapter. No merge was performed to run tests.
+
+Opt-in live smoke in the terminal already containing `GEMINI_API_KEY` and
+`GEMINI_MODEL`; makes three fixed synthetic calls, with no diagnostic/Gmail probes:
+
+```powershell
+$env:LIFEANCHOR_RUN_LIVE_EVIDENCE = '1'
+.venv/Scripts/python.exe -m unittest discover -s tests -p test_member1_evidence.py -k test_live_ -v
+Remove-Item Env:LIFEANCHOR_RUN_LIVE_EVIDENCE
+```
+
+Actual live evidence result: **3 tests passed, 0 failed, 0 skipped**, in **5.158
+seconds** in the user's configured terminal. Offline tests mock provider output;
+live tests use the real provider with fixture envelopes. Keys are not auto-loaded
+from another terminal or requested in chat. Existing intent live smoke remains a
+separate opt-in test.
+
+Final local regression result: **97 discovered, 93 passed, 0 failed, 4 skipped**.
+The skips are the original intent live smoke plus the three new evidence live
+smokes. All 55 previously passing tests, 2 intent-grounding regressions and 36
+new offline evidence/security tests pass. The three shared lifecycle tests use an
+isolated temporary database. Dependency checks, source/quote examples, scope
+review and secret-pattern scan pass. No claim of live Gmail integration is made.
+
+### Member 2 / Member 3 handoff and stopping boundary
+
+M2: confirm tool names, unwrapping/mapping to the nine-field envelope, provenance
+and authentication header shapes, full-body/truncation policy, and representative
+synthetic raw emails. Keep the fixture fallback and source labels explicit. Existing
+live Gmail code is **not directly compatible** without this adapter.
+
+M3: preserve the validated envelope/provenance separately from claims; authorize
+the case/user before extracting, keep exact monetary strings in compatible storage,
+and apply ProofGap rules to the complete trusted evidence context. Do not treat
+domain syntax, SPF/DKIM strings, merchant issuance or amount-only matches as proof.
+Await the client, catch sanitized `AIError` types, and keep raw content out of logs.
+No M3 route, database, storage, auth, ledger or ProofGap file was edited by M1.
+
+Stop after Phase 2. Narrators, drafts, ElevenLabs, AWS, frontend, n8n, backend wiring
+and Phase 3 are not implemented by this change.

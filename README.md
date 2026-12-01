@@ -21,7 +21,7 @@ LifeAnchor is an interactive hackathon prototype for persistent responsibility t
 
 - **Implemented:** Custom LifeLedger MCP server, minimal stdio JSON-RPC MCP client, persistent SQLite case storage, FastAPI API, and responsive browser dashboard.
 - **Implemented with fixtures:** Gmail-like MCP server for controlled refund return/confirmation scenarios. This uses sample messages and **does not connect to real Gmail**.
-- **Static Netlify preview:** Fully interactive browser-local simulation. It stores demonstration state in localStorage; it is **not the Python service** and shows no actual MCP network activity.
+- **Static browser preview:** The same HTML frontend can run without the API, using clearly labeled local simulated data. The Render deployment serves this page together with FastAPI.
 - **Not implemented yet:** Live Gmail OAuth, real sending, scheduled background workers, multi-account security, Calendar/Drive, and production-grade authorization.
 - **Approval demo:** Approval records a decision; it never sends mail. The UI and returned result say so.
 
@@ -64,7 +64,7 @@ A merchant's "refund issued" email **does not prove that the money reached the r
 ## Architecture
 
 ```
-Browser frontend / Netlify static preview
+Browser frontend served by Render (standalone fallback)
                 |
             FastAPI API              [backend mode only]
                 |
@@ -79,20 +79,31 @@ Browser frontend / Netlify static preview
 
 | File | Responsibility |
 | --- | --- |
-| `netlify/index.html` | Self-contained frontend; works as static preview or with API |
+| `netlify/index.html` | Self-contained frontend, served by FastAPI on Render; directory name is retained because the backend references it |
 | `backend/main.py` | FastAPI endpoints and tool trace |
 | `backend/mcp_bridge.py` | MCP initialize + tool call client |
 | `backend/mcp_servers/gmail_demo.py` | Simulated Gmail mailbox MCP server |
 | `backend/mcp_servers/lifeledger.py` | Custom persistent case MCP server |
 | `tests/test_flow.py` | Refund matching and approval tests |
 
-## Netlify
+## Render deployment
 
-Connect this GitHub repository to Netlify with:
-- **Build command:** none
-- **Publish directory:** `netlify`
+The live demonstration is available at **https://lifeanchor-hackathon.onrender.com**.
 
-The `netlify.toml` already sets the publish directory. Netlify serves only the static frontend, not the FastAPI backend. To provide real backend features online, host FastAPI separately and configure an authenticated API connection.
+- Render deploys automatically from the `main` branch.
+- Build: `pip install -r requirements.txt`
+- Start: `uvicorn backend.main:app --host 0.0.0.0 --port ${PORT:-10000}`
+- The frontend remains at `netlify/index.html` for compatibility with the existing FastAPI route; **Netlify configuration has been removed**.
+- The demo Gmail server uses fixtures. The publicly reachable FastAPI case endpoints **are not authenticated**; do not connect personal Gmail, financial email, or other private data until access controls and user isolation are implemented.
+- SQLite on the Render free service is not durable across restarts and redeployments. Migrate to persistent PostgreSQL before depending on case data.
+
+## Round 2 planned architecture (not implemented)
+
+- A real LLM (such as Gemini) for structured intent and email extraction.
+- OAuth-based, authorized Gmail retrieval; no real Gmail account is currently linked.
+- ProofGap: deterministic evidence matching with explicit uncertainty states.
+- Persistent PostgreSQL and per-user authorization.
+- n8n for scheduled follow-ups, using authenticated FastAPI endpoints that invoke LifeLedger via MCP. n8n is not yet integrated.
 
 ## Privacy and safety
 

@@ -2,26 +2,14 @@
 
 **Track a responsibility from the original promise to evidence of completion.**
 
-[Open the hosted LifeAnchor website](https://lifeanchor-hackathon.onrender.com) · [GitHub repository](https://github.com/VaibhavJX/LifeAnchor)
+## What works in this repository
 
-**wHACKiest 2026 · Track 1: Make MCP Matter — Less Magic, More Utility**
-
-## Project direction
-
-LifeAnchor is being developed into a responsive web application for tracking refunds, applications, appointments and other responsibilities. The proposed **ProofGap** engine identifies which evidence supports a case and what is still missing. The intended flow is:
-
-**Discover → Extract → Create case → Follow up → Match evidence → Explain outcome → Request approval when needed**
-
-## What works in this repository today
-
-- FastAPI serves the interactive website and exposes case-management routes.
-- A custom **LifeLedger MCP server** stores cases, evidence references, status changes and approval decisions.
-- An MCP JSON-RPC client connects the backend to LifeLedger and a **fixture-based Gmail demo MCP server**.
-- A refund demo tests correct, missing, and mismatched notifications.
-- The UI displays cases, timelines, proposed actions and tool traces.
-- Local SQLite stores cases for development. It is **not durable on the current Render free-service setup**.
-
-**Not implemented yet:** Gemini/other LLM, live Gmail OAuth, real bank-email checks, autonomous n8n follow-ups, persistent PostgreSQL, and production authentication. Demo emails are simulated; approving a draft does **not** send it.
+- FastAPI serves the interactive website and exposes case-management and integration routes.
+- A custom **LifeLedger MCP server** (`backend/mcp_servers/lifeledger.py`) stores cases, evidence references, status changes, and approval decisions in **Amazon RDS for PostgreSQL** (via `DATABASE_URL` or `PGHOST`/`PGUSER`/`PGPASSWORD`/`PGDATABASE`), with automatic **SQLite** fallback for local development.
+- A **read-only Gmail MCP server** (`backend/mcp_servers/gmail_read.py`) supports OAuth2 `gmail.readonly` search and message retrieval over JSON-RPC stdio, alongside the offline **Gmail fixture MCP server** (`backend/mcp_servers/gmail_demo.py`).
+- Optional **ElevenLabs** voice summary integration (`POST /api/integrations/elevenlabs/summarize`) when `ELEVENLABS_API_KEY` is configured.
+- Optional **n8n** workflow trigger and callback integration (`POST /api/integrations/n8n/trigger` and `POST /api/integrations/n8n/callback`) when `N8N_WEBHOOK_URL` is configured.
+- **AWS deployment configuration** (`Dockerfile`, `.dockerignore`, and `deploy/aws/cloudformation.yaml`) for single-Region Amazon ECS Fargate + Application Load Balancer + Amazon ECR + Amazon RDS (PostgreSQL) + Secrets Manager.
 
 ## Repository structure
 
@@ -29,18 +17,27 @@ LifeAnchor is being developed into a responsive web application for tracking ref
 frontend/
   index.html                     Web dashboard served by FastAPI
 backend/
+  config.py                      Environment configuration for Gmail, ElevenLabs, n8n
   main.py                        FastAPI routes
   mcp_bridge.py                  MCP JSON-RPC client
+  integrations/
+    elevenlabs_client.py         Optional ElevenLabs TTS summary client
+    n8n_client.py                Optional n8n webhook client
   mcp_servers/
     lifeledger.py                Persistent case and evidence MCP tools
-    gmail_demo.py                Synthetic email fixtures (temporary)
+    gmail_read.py                Live read-only Gmail MCP server (gmail.readonly)
+    gmail_demo.py                Synthetic email fixtures for offline/demo mode
+deploy/
+  aws/
+    cloudformation.yaml          Single-Region ECS Fargate + ALB + ECR template
+  n8n/
+    followup-workflow.example.json
 tests/
-  test_flow.py                   Existing lifecycle checks
-data/
-  .gitkeep                       Local development data directory
-run.py                            Local app launcher
-requirements.txt                  Python dependencies
-.gitignore                        Local data and secret exclusions
+  test_flow.py                   Automated lifecycle and integration checks
+Dockerfile                       Container build for AWS ECS Fargate
+.env.example                     Environment variable template
+run.py                           Local app launcher
+requirements.txt                 Python dependencies
 ```
 
 ## Run locally
@@ -48,45 +45,79 @@ requirements.txt                  Python dependencies
 Requires Python 3.10+.
 
 ```bash
-git clone https://github.com/VaibhavJX/LifeAnchor.git
-cd LifeAnchor
 python -m venv .venv
 # Linux/macOS: source .venv/bin/activate
 # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
+cp .env.example .env
 python run.py
 ```
 
 Open **http://127.0.0.1:8000**.
 
-Run existing automated checks with:
+Run automated tests:
 
 ```bash
 python -m unittest discover -s tests -v
 ```
 
-## Round 2 implementation order
+## Gmail MCP read-only setup
 
-1. **Security first:** protect routes, isolate users, store secrets outside Git and restrict external integrations to a dedicated test account.
-2. **Persistent data:** move LifeLedger records from ephemeral Render SQLite to PostgreSQL.
-3. **Real LLM:** use structured extraction to identify responsibility, amount, reference and due date, with validation in code.
-4. **Gmail:** authorize a dedicated synthetic test mailbox through OAuth and expose read/search capabilities through MCP.
-5. **ProofGap:** match merchant messages against bank-notification emails, track uncertainty, and distinguish merchant-issued from user-confirmed or independently corroborated receipt.
-6. **n8n:** add authenticated, scheduled follow-up workflows that call the backend; keep verification rules and case ownership in LifeAnchor.
-7. **Optional:** sponsor-powered voice summaries with ElevenLabs or sponsor-suitable scheduling with AWS if time permits.
+By default `GMAIL_MODE=fixture` uses synthetic demo data. To enable live read-only Gmail search (`https://www.googleapis.com/auth/gmail.readonly`):
 
-Do not interpret an email about a refund being **issued** as proof it was **credited**. A matching bank notification is stronger corroboration, but can still require authentication and reference checks.
+1. Set `GMAIL_MODE=live` in `.env` (or AWS Secrets Manager).
+2. Provide either `GMAIL_ACCESS_TOKEN`, or `GMAIL_CLIENT_ID`, `GMAIL_CLIENT_SECRET`, and `GMAIL_REFRESH_TOKEN`.
+3. Query via `POST /api/gmail/search` with `{"query": "refund OR order", "max_results": 5}`.
 
-## Deployment
+## Optional ElevenLabs & n8n configuration
 
-Render is already connected to `main` and automatically deploys new commits.
+- **ElevenLabs**: Set `ELEVENLABS_API_KEY` (and optionally `ELEVENLABS_VOICE_ID` and `ELEVENLABS_MODEL_ID`) to enable `POST /api/integrations/elevenlabs/summarize`.
+- **n8n**: Set `N8N_WEBHOOK_URL` (and optionally `N8N_API_KEY` and `N8N_WEBHOOK_SECRET`) to enable `POST /api/integrations/n8n/trigger` and `POST /api/integrations/n8n/callback`. An importable workflow template is in `deploy/n8n/followup-workflow.example.json`.
 
-- URL: https://lifeanchor-hackathon.onrender.com
-- Build command: `pip install -r requirements.txt`
-- Start command: `uvicorn backend.main:app --host 0.0.0.0 --port ${PORT:-10000}`
+Check active integration status anytime at `GET /api/integrations/status`.
 
-**Security warning:** The current public prototype endpoints are unauthenticated and may expose or modify shared demonstration cases. Do not connect a personal Gmail account, private financial emails or real customer data to this deployment until access control, OAuth state handling and user isolation are implemented.
+## AWS Deployment (ECS Fargate + ECR + ALB)
 
-## Status
+All resources deploy into your single selected AWS Region via `deploy/aws/cloudformation.yaml`.
 
-**Round 2 foundation — not yet a production-ready app.** Keep the synthetic Gmail fixtures until the live integration is implemented and tested, so the end-to-end workflow remains demonstrable.
+1. Deploy the CloudFormation stack (or create the ECR repo first with `DesiredCount=0`):
+
+```bash
+aws cloudformation deploy \
+  --template-file deploy/aws/cloudformation.yaml \
+  --stack-name lifeanchor \
+  --capabilities CAPABILITY_IAM \
+  --parameter-overrides \
+    VpcId=<YOUR_VPC_ID> \
+    SubnetIds=<SUBNET_1>,<SUBNET_2> \
+    DesiredCount=0 \
+    GmailMode=fixture
+```
+
+2. Build and push the container image to the stack's ECR repository:
+
+```bash
+ECR_URI=$(aws cloudformation describe-stacks --stack-name lifeanchor \
+  --query "Stacks[0].Outputs[?OutputKey=='ECRRepositoryUri'].OutputValue" --output text)
+AWS_REGION=$(aws configure get region)
+
+aws ecr get-login-password --region "$AWS_REGION" | docker login --username AWS --password-stdin "${ECR_URI%%/*}"
+docker build -t lifeanchor:latest .
+docker tag lifeanchor:latest "$ECR_URI:latest"
+docker push "$ECR_URI:latest"
+```
+
+3. Scale the ECS service to `DesiredCount=1` (and optionally pass `GmailSecretArn`, `ElevenLabsSecretArn`, `N8nWebhookUrl`, `N8nSecretArn`):
+
+```bash
+aws cloudformation deploy \
+  --template-file deploy/aws/cloudformation.yaml \
+  --stack-name lifeanchor \
+  --capabilities CAPABILITY_IAM \
+  --parameter-overrides \
+    VpcId=<YOUR_VPC_ID> \
+    SubnetIds=<SUBNET_1>,<SUBNET_2> \
+    DesiredCount=1
+```
+
+**Security note:** Before exposing this deployment publicly, add authentication, user isolation, and HTTPS (ACM certificate on the ALB listener) before connecting any personal Gmail account.

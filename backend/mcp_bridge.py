@@ -3,7 +3,11 @@ import json, os, subprocess, sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SERVERS = {"lifeledger": "lifeledger.py", "gmail_demo": "gmail_demo.py"}
+SERVERS = {
+    "lifeledger": "lifeledger.py",
+    "gmail_demo": "gmail_demo.py",
+    "gmail_read": "gmail_read.py",
+}
 
 def call_mcp(server, name, args=None):
     if server not in SERVERS:

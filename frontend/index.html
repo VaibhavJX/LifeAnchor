@@ -51,7 +51,7 @@ footer{font-size:12px;color:#8c9fbb;padding:10px 0 30px}
 <h1>Don't just remind me.<br>Make sure it gets done.</h1>
 <p class="sub">Discover responsibilities, keep their context, follow up, and verify outcomes with evidence. Consequential actions stay under your control.</p></div>
 <span class="notice" id="mode">● Demo data · not live Gmail</span></div>
-<div class="actions"><button class="btn primary" id="discover">✦ Discover sample refund</button><button class="btn" id="reset">Reset demo</button></div>
+<div class="actions"><button class="btn primary" id="discover">✦ Discover sample refund</button><button class="btn" id="connectGmail">Connect Gmail (Read-Only)</button><button class="btn" id="reset">Reset demo</button></div>
 <p id="message" class="message" role="status"></p>
 <div class="grid"><div class="card"><div class="muted">Total cases</div><div class="metric" id="total">0</div></div>
 <div class="card"><div class="muted">Open / waiting</div><div class="metric" id="open">0</div></div>
@@ -63,8 +63,12 @@ footer{font-size:12px;color:#8c9fbb;padding:10px 0 30px}
 <div class="field"><input id="title" placeholder="e.g. Submit internship application" minlength="3" maxlength="160" required></div>
 <div class="field"><textarea id="description" placeholder="What needs to happen? (optional)"></textarea></div>
 <button class="btn" type="submit">+ Create case</button></form></div>
+<div class="panel" id="gmailPanel"><h2>Gmail search (read-only)</h2><p class="muted">Searches live Gmail (<code>gmail.readonly</code>) when configured, or falls back to fixture mode.</p>
+<form id="gmailForm" style="display:flex;gap:10px;margin-bottom:12px"><input id="gmailQuery" placeholder="e.g. refund OR order 1042" required><button class="btn" type="submit" id="gmailSearchBtn">Search</button></form>
+<div id="gmailResults" class="tools"></div></div>
 <div class="panel" id="activity"><h2>MCP tool activity</h2><p class="muted">Real JSON-RPC tool invocations in backend mode; illustrative local actions in static preview mode.</p><div id="trace" class="tools"></div></div></section>
-<section><div class="panel" id="followup"><h2>Selected case</h2><div id="detail"><p class="muted">Select a case to see the timeline and actions.</p></div></div>
+<section><div class="panel" id="followup"><h2>Selected case</h2><div id="detail"><p class="muted">Select a case to see the timeline and actions.</p></div><div id="audioWrap" style="margin-top:12px"></div></div>
+<div class="panel" id="integrationsPanel"><h2>Integrations &amp; Storage</h2><div id="integrationsStatus" class="muted">Checking backend status…</div></div>
 <div class="panel"><h2>How LifeAnchor works</h2><div class="timeline">
 <div><b>1 · Discover</b><small>Read authorized information</small></div>
 <div><b>2 · Understand</b><small>Create persistent case</small></div>
@@ -93,7 +97,23 @@ const c={id:"LA-"+Math.random().toString(36).slice(2,9).toUpperCase(),category:"
 status:"open",evidence:[],timeline:[],source_ref:"User entered",user_confirmed:0,...obj};
 addEvent(c,"Case created","Responsibility stored for tracking");state.cases.unshift(c);trace("LifeLedger MCP (preview)","create_life_case");return c}
 function render(){
-$("mode").textContent=backend?"● Backend MCP connected · Gmail fixture":"● Browser-only demo · simulated";
+const integ=state.integrations||{};
+const gMode=state.gmail_mode||"fixture";
+const dbMode=integ.database_backend||"sqlite";
+const gmailLabel=integ.gmail_connected_email?`${gMode} (${integ.gmail_connected_email})`:gMode;
+$("mode").textContent=backend?`● Backend MCP · Gmail: ${gmailLabel} · DB: ${dbMode}`:"● Browser-only demo · simulated";
+const cBtn=$("connectGmail");
+if(cBtn){
+  if(!backend){cBtn.disabled=true;cBtn.textContent="Connect Gmail (Read-Only)"}
+  else if(integ.gmail_connected_email){cBtn.textContent="Disconnect Gmail ("+integ.gmail_connected_email+")";cBtn.disabled=false}
+  else{cBtn.textContent="Connect Gmail (Read-Only)";cBtn.disabled=!integ.gmail_oauth_client_configured;if(!integ.gmail_oauth_client_configured)cBtn.title="Set GMAIL_CLIENT_ID and GMAIL_CLIENT_SECRET in .env"}
+}
+$("integrationsStatus").innerHTML=backend?
+`<div>Gmail MCP: <b>${clean(gmailLabel)}</b> (${integ.gmail_read_configured?"OAuth configured":"fixture/unconfigured"})</div>`+
+`<div>Database: <b>${clean(dbMode)}</b></div>`+
+`<div>ElevenLabs: <b>${integ.elevenlabs_enabled?"Attached":"Not attached"}</b></div>`+
+`<div>n8n: <b>${integ.n8n_enabled?"Attached":"Not attached"}</b></div>`:
+'Static preview mode (no backend connected).';
 $("total").textContent=state.cases.length;
 $("open").textContent=state.cases.filter(c=>c.status!=="resolved").length;
 $("resolved").textContent=state.cases.filter(c=>c.status==="resolved").length;
@@ -118,6 +138,9 @@ let action=state.actions.find(x=>x.case_id===c.id&&x.status==="pending");
 if(action)html+='<hr class="rule"><div class="label">Draft (not sent)</div><p>'+clean(action.body)+'</p>'+
 '<button class="btn primary" id="approve">Approve draft</button> <button class="btn" id="reject">Reject</button>';
 }
+html+='<hr class="rule"><h2>Optional integrations</h2><div class="actions" style="margin-top:8px">'+
+'<button class="btn" id="voiceSummary" '+(backend&&integ.elevenlabs_enabled?'':'disabled title="Set ELEVENLABS_API_KEY to enable"')+'>▶ Voice summary (ElevenLabs)</button> '+
+'<button class="btn" id="n8nTrigger" '+(backend&&integ.n8n_enabled?'':'disabled title="Set N8N_WEBHOOK_URL to enable"')+'>↻ Trigger n8n follow-up</button></div>';
 html+='<hr class="rule"><h2>Case timeline</h2><div class="timeline">'+(c.timeline||[]).slice().reverse().map(x=>'<div><b>'+clean(x.label)+'</b><small>'+clean(x.detail)+' · '+clean(x.time)+'</small></div>').join("")+'</div>';
 if(c.evidence?.length)html+='<div class="label">Evidence</div>'+c.evidence.map(e=>'<p>'+clean(e.source_ref)+' · '+clean(e.type)+'</p>').join("");
 $("detail").innerHTML=html;
@@ -126,6 +149,18 @@ if($("draft"))$("draft").onclick=()=>perform("draft");
 if($("verify"))$("verify").onclick=()=>perform("verify");
 if($("approve"))$("approve").onclick=()=>perform("approve");
 if($("reject"))$("reject").onclick=()=>perform("reject");
+if($("voiceSummary"))$("voiceSummary").onclick=()=>runVoiceSummary(c.id);
+if($("n8nTrigger"))$("n8nTrigger").onclick=()=>runN8nTrigger(c.id);
+}
+async function runVoiceSummary(caseId){
+try{note("Generating ElevenLabs voice summary…");
+const r=await api("/api/integrations/elevenlabs/summarize",{case_id:caseId});
+$("audioWrap").innerHTML='<div class="label">Voice summary</div><audio controls autoplay style="width:100%" src="data:'+clean(r.content_type)+';base64,'+r.audio_base64+'"></audio>';
+note("Voice summary ready")}catch(e){note(e.message,true)}
+}
+async function runN8nTrigger(caseId){
+try{const r=await api("/api/integrations/n8n/trigger",{case_id:caseId});
+note("n8n follow-up triggered (HTTP "+r.status_code+")")}catch(e){note(e.message,true)}
 }
 async function perform(act){
 const c=getCase();if(!c)return;
@@ -173,6 +208,15 @@ trace("Gmail MCP (preview)","search_return_email");selected=c.id;note("Sample re
 }
 await refresh()
 }catch(e){note(e.message,true)}};
+$("connectGmail").onclick=async()=>{
+const integ=(state.integrations||{});
+if(integ.gmail_connected_email){
+  try{await api("/api/auth/gmail/disconnect",{});await refresh();note("Gmail disconnected; reverted to fixture mode")}
+  catch(e){note(e.message,true)}
+  return;
+}
+window.location.href="/api/auth/gmail/start";
+};
 $("reset").onclick=async()=>{if(!confirm("Reset demo cases and activity?"))return;
 try{if(backend)await api("/api/demo/reset",{});else{state={cases:[],actions:[],trace:[]};selected=null}
 await refresh();note("Demo reset")}catch(e){note(e.message,true)}};
@@ -181,6 +225,13 @@ const obj={title:$("title").value,description:$("description").value,category:"p
 if(backend){const r=await api("/api/cases",obj);selected=r.case_id}
 else selected=createCase(obj).id;
 $("newCase").reset();await refresh();note("Case created")
+}catch(e){note(e.message,true)}};
+$("gmailForm").onsubmit=async e=>{e.preventDefault();try{
+if(!backend)throw Error("Gmail search requires the FastAPI backend");
+const r=await api("/api/gmail/search",{query:$("gmailQuery").value,max_results:5});
+const msgs=r.messages||[];
+$("gmailResults").innerHTML=msgs.length?msgs.map(m=>'<div><strong>'+clean(m.subject||"(no subject)")+'</strong><br><small>'+clean(m.from||m.merchant||"")+' · '+clean(m.date||m.expected_date||"")+'</small><br>'+clean(m.snippet||m.body||"")+'</div>').join(""):'<p class="muted">No matching messages found.</p>';
+note("Gmail search complete ("+(r.simulated?"fixture":"live read-only")+")");await refresh()
 }catch(e){note(e.message,true)}};
 document.querySelectorAll(".nav").forEach(a=>a.onclick=()=>{document.querySelectorAll(".nav").forEach(x=>x.classList.remove("active"));a.classList.add("active")});
 (async()=>{try{const r=await api("/api/health");backend=Boolean(r.ok)}catch{backend=false;localLoad()}

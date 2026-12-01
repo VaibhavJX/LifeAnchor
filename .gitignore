@@ -1,24 +1,7 @@
-# Python
-__pycache__/
-*.py[cod]
-.pytest_cache/
 .venv/
-venv/
-
-# Local data
-/data/*
-!/data/.gitkeep
-*.sqlite3
-*.db
-
-# Secrets
+__pycache__/
+*.pyc
 .env
-.env.*
-!.env.example
-*.pem
-*.key
-
-# Editors
+data/*.sqlite3
+data/*.json
 .DS_Store
-.vscode/
-.idea/

@@ -367,7 +367,7 @@ function render(){
     <div class="meta-cell"><span>Deadline</span><b>${clean(c.due_at||"Not provided")}</b></div>
   </div>
   ${slaInfo?`<div class="label">SLA Status</div><div>${clean(slaInfo.recommended_action)}</div>`:""}
-  <div class="label">Summary</div><div>${clean(c.description||"No details")}</div>
+  <div class="label">Summary</div><div>${clean(c.description||"No details")}</div>`;
   const lastDelivered=state.actions.find(x=>x.case_id===c.id&&(x.status==="sent"||x.status==="gmail_draft_created"));
   if(c.status==="resolved"){
     html+=`<hr class="rule"><div class="pill resolved" style="display:inline-block;padding:7px 12px">✓ Verified &amp; Resolved</div>`;

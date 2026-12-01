@@ -40,6 +40,7 @@
           "timeout": 150000,
           "response": {
             "response": {
+              "fullResponse": true,
               "neverError": true
             }
           }
@@ -97,7 +98,7 @@
           "conditions": [
             {
               "id": "d37b8d5c-b7f2-4487-b090-babc2d27a1c0",
-              "leftValue": "={{ typeof $json.processed === 'number' && typeof $json.failed === 'number' && Array.isArray($json.jobs) && $json.jobs.every(job => typeof job.job_id === 'string' && ['succeeded', 'retry', 'failed', 'expired', 'leased', 'cancelled'].includes(job.status)) }}",
+              "leftValue": "={{ typeof $json.body?.processed === 'number' && typeof $json.body?.failed === 'number' && Array.isArray($json.body?.jobs) && $json.body.jobs.every(job => typeof job.job_id === 'string' && ['succeeded', 'retry', 'failed', 'expired', 'leased', 'cancelled'].includes(job.status)) }}",
               "rightValue": "",
               "operator": {
                 "type": "boolean",
@@ -128,7 +129,7 @@
           "conditions": [
             {
               "id": "0dd71d46-78ac-4088-9074-f622860fd548",
-              "leftValue": "={{ $json.failed === 0 && !$json.jobs.some(job => ['failed', 'expired'].includes(job.status)) }}",
+              "leftValue": "={{ $json.body.failed === 0 && !$json.body.jobs.some(job => ['failed', 'expired'].includes(job.status)) }}",
               "rightValue": "",
               "operator": {
                 "type": "boolean",

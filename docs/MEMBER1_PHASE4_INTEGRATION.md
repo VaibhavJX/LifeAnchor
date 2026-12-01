@@ -121,12 +121,13 @@ case produces an editable interview inquiry and remains outside refund verificat
 | Member 2 shared suite at 52da139 with Windows test setup and Member 1 import | 52 | 52 | 0 | 0 | 0 |
 | Member 3 core suite at 27a864e with cloud features disabled | 53 | 53 | 0 | 0 | 0 |
 | Member 3 shared suite at 950d6e0 on isolated lifeanchor_test | 147 | 142 | 1 | 0 | 4 |
-| Phase 4 live Gemini component smoke | 1 | 0 | 0 | 0 | 1 |
+| Phase 4 live Gemini cross-module smoke (user's PowerShell) | 1 | 1 | 0 | 0 | 0 |
 
 Member 1's 157 passes include all 142 Phase 3 offline passes, a new grounding
 regression and fourteen cross-module passes. Seven of the skips are opt-in live tests
 and three are the HTTP compatibility cases run separately. The Phase 4 live row
-is the live skip already included in the Member 1 row. Stock Member 2 at
+reports a separate user-terminal run of one test skipped in the offline suite.
+Stock Member 2 at
 `8e2ccb3` passed 48 of 49 tests, with one Windows SSL test setup error. The
 same suite passed all 49 after a runtime-only test setup adjustment. At
 `52da139`, 51 tests passed and its optional Member 1 import test was skipped
@@ -147,6 +148,25 @@ discrepancy has yet to be confirmed.
 
 `pip check` passed in both Python environments. Git whitespace checks passed and
 the staged secret-pattern scan found no matches.
+
+### Live Gemini cross-module result
+
+On 2026-12-01 the user ran `test_live_phase4_fixture_workflow` in their configured
+PowerShell terminal. **1 test ran, 1 passed, 0 failed** in **5.133 seconds**
+with final result `OK`. The user removed `LIFEANCHOR_RUN_LIVE_INTEGRATION`
+after the run.
+
+- ProofGap returned `verification_status: RETURN_ACKNOWLEDGED`,
+  `simulated: true` and `real_case_can_close: false`.
+- The explanation disclosed the simulation and preserved uncertainty about
+  refund receipt.
+- The editable refund follow-up draft for order `1042` displayed `₹2,499.00`
+  and the promised date `2026-11-23`.
+
+The test combines actual fixture Gmail MCP, Member 2's adapter, live Gemini,
+Member 3's ProofGap engine and Member 1's local draft. It directly calls those
+components and bypasses the shared FastAPI route and PostgreSQL persistence.
+The separate HTTP compatibility tests remain the evidence for those boundaries.
 
 ## Gate 1 readiness
 
@@ -178,9 +198,9 @@ verification.
 | Editable unsent drafts | PASS locally | Member 1 draft body persisted through the real API with exact currency and `sent:false`. |
 | Provenance retained | FAIL for complete shared path | Provenance capture works in the component flow. Raw adapter values and provenance are not yet delivered consistently through Member 3's manual API and storage. |
 
-**Gate 2 is FAIL for the pinned combined implementation.** A local fixture flow
-and a passing engine result do not establish shared manual readiness. Phase 4
-ends at the audit, regression coverage and handoffs.
+**Gate 2 remains FAIL.** Independent verification must cover Member 3's actor
+and Gmail response handling, manual Gemini evidence extraction, and separate
+provenance persistence through the combined HTTP workflow.
 
 ## Handoffs to send
 
@@ -289,8 +309,6 @@ try {
 }
 ```
 
-This is a live Gemini component smoke with synthetic Gmail and no persistence.
-The API suite above supplies the evidence for HTTP and storage behavior. The
-agent environment lacks Gemini session credentials, so the Phase 4 live test
-remains pending. Previous phase live checks are recorded separately in the
-Member 1 contract.
+The [live result above](#live-gemini-cross-module-result) covers the synthetic
+component workflow. The API suite supplies the separate HTTP and storage
+evidence. Previous phase live checks are recorded in the Member 1 contract.

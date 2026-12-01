@@ -1142,7 +1142,16 @@ lookup. An authenticated, explicit order anchor is required by that route.
 
 [The Phase 4 audit](MEMBER1_PHASE4_INTEGRATION.md) records the tested commits,
 runtime test results, gate conditions, reproduction steps and team handoffs.
-Gate 1 is pending deployment verification. Gate 2 fails on the pinned combined
-implementation at the HTTP transport and evidence wiring boundaries. The opt-in
-synthetic smoke covers the component flow and uses real Gemini without Gmail
-OAuth or a database.
+The user ran `test_live_phase4_fixture_workflow` in their configured PowerShell
+terminal on 2026-12-01. The live Gemini cross-module smoke passed 1 of 1 tests
+with zero failures in 5.133 seconds (`OK`). It returned `RETURN_ACKNOWLEDGED`
+with `simulated: true` and `real_case_can_close: false`. The explanation
+preserved uncertainty and disclosed simulation. The editable draft for order
+`1042` displayed `₹2,499.00` and the promised date `2026-11-23`. The user
+removed `LIFEANCHOR_RUN_LIVE_INTEGRATION` after the run.
+
+The smoke exercised live Gemini, Member 2's fixture MCP and adapter, and Member
+3's ProofGap engine directly. Full HTTP end-to-end verification still requires
+the shared route to consume the Gmail transport and persist extracted evidence
+and provenance. Gate 1 remains pending deployment verification. Gate 2 remains
+failed until Member 3's backend wiring corrections are independently verified.

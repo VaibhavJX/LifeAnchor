@@ -186,7 +186,7 @@ class AudioCompatibilityTests(AudioHttpHarness):
             self.assertEqual(item["ContentType"], "audio/mpeg")
             self.assert_mp3(item["Body"])
 
-    def test_missing_key_invalid_voice_timeout_and_quota_fall_back_to_saved_text(self):
+    def test_voice_configuration_and_provider_failures_fall_back_to_saved_text(self):
         path, case, proof = self.open_refund()
         spoken = generate_case_narration_text({"category": case["category"]}, proof)
         expected = {"audio_available": False, "verification_status": proof["verification_status"],
@@ -196,15 +196,20 @@ class AudioCompatibilityTests(AudioHttpHarness):
         def transport(request):
             if fault == "timeout":
                 raise httpx.ReadTimeout("private diagnostics", request=request)
-            return httpx.Response(429, json={"detail": "private quota diagnostics"})
+            if fault in {"empty", "oversized"}:
+                content = b"" if fault == "empty" else b"x" * (2 * 1024 * 1024 + 1)
+                return httpx.Response(200, headers={"Content-Type": "audio/mpeg"}, content=content)
+            provider_codes = {"credentials": 401, "quota": 429, "upstream": 503}
+            return httpx.Response(provider_codes[fault], json={"detail": "private provider diagnostics"})
 
         for fault, config in (
             ("missing key", {"ELEVENLABS_API_KEY": ""}),
             ("invalid voice", {"ELEVENLABS_API_KEY": "offline-test-key", "ELEVENLABS_VOICE_ID": "../invalid"}),
             ("timeout", {"ELEVENLABS_API_KEY": "offline-test-key"}),
-            ("quota", {"ELEVENLABS_API_KEY": "offline-test-key"}),
+            *((fault, {"ELEVENLABS_API_KEY": "offline-test-key"})
+              for fault in ("quota", "credentials", "upstream", "empty", "oversized")),
         ):
-            calls = int(fault in {"quota", "timeout"})
+            calls = int(fault not in {"missing key", "invalid voice"})
             with self.subTest(fault=fault), patch.dict(os.environ, config), \
                     patch("backend.services.elevenlabs_service.httpx.Client",
                           side_effect=lambda **_: real_client(transport=httpx.MockTransport(transport))) as client:

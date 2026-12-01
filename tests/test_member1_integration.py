@@ -338,6 +338,29 @@ class CrossMemberTests(TeamWorktrees):
                 self.assertTrue(result.case_open)
                 self.assertFalse(result.real_case_can_close)
 
+    def test_unallowlisted_merchant_stays_unverified_with_matching_order_and_amount(self):
+        engine = self.proof
+        trusted = "merchant.example.test"
+        wrong = "other-merchant.example.test"
+        policy = engine.VerificationPolicy(engine.SourceMode.LIVE_GMAIL, AS_OF, merchant_domains=(trusted,))
+        facts = engine.EvidenceFacts(engine.EvidenceKind.MERCHANT_REFUND_CLAIM, order_id="1042",
+                                    amount=Decimal("2499.00"), currency="INR")
+        for domain, outcome in ((trusted, "CLAIMED_PROCESSING"), (wrong, "INSUFFICIENT_EVIDENCE")):
+            with self.subTest(domain=domain):
+                # Synthetic metadata fixture exercises only the deterministic verifier.
+                source = engine.EvidenceSource(
+                    "merchant-message", engine.SourceMode.LIVE_GMAIL, sender_domain=domain, observed_at=AS_OF,
+                    authentication=engine.SenderAuthentication(
+                        engine.AuthenticationAuthority.VERIFIED_GMAIL, domain, True, True,
+                    ),
+                )
+                result = engine.verify_refund(self.expected_case(), [engine.Evidence(facts, source)], policy)
+                self.assertEqual(result.verification_status.value, outcome)
+                self.assertTrue(result.case_open)
+                self.assertFalse(result.real_case_can_close)
+                if domain == wrong:
+                    self.assertIn("sender_not_allowlisted", result.rejected_evidence[0].reasons)
+
     async def test_money_round_trip_and_reject_rounding(self):
         normalized = self.proof.normalize_money(Decimal("2499.00"), "INR")
         self.assertEqual(normalized.minor_units, 249900)

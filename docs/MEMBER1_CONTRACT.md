@@ -1180,3 +1180,21 @@ terminology. The offline HTTP tests exercised cache reuse, invalidation, fresh
 signing, conditional writes, and text fallback. Member 3's recorded live
 ElevenLabs smoke used a local S3 cache. Live AWS verification is pending.
 [Phase 5 results, configuration, and playback contract](MEMBER1_PHASE5_AUDIO.md)
+
+## Phase 6 hardening
+
+Intent and evidence reject invisible controls and require a unique-key structured
+JSON object with text-only model parts. Evidence quote grounding checks eligible
+source prose and rejects recognized negation, conditional or pending events,
+conflicting classifications and competing currency labels. This validates a
+claim's source context. Sender trust and verification remain with Gmail provenance
+and ProofGap.
+
+`explain_proofgap(case, gap_result, *, use_provider=True)` also accepts the Member 3
+`use_provider=False` path for deterministic rendering. Unsupported simulated
+outcomes retain their simulation disclosure. Provider deadlines and the local
+editable draft contract are preserved.
+
+The combined fixture workflow passed. Shared Gate 1, live Gmail, and live S3
+verification remain pending. No paid provider requests were repeated.
+[Phase 6 findings, test results, and release handoff](MEMBER1_PHASE6_HARDENING.md)

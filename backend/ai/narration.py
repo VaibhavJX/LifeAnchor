@@ -356,7 +356,8 @@ def render_explanation(case: CaseFacts, gap: GapFacts) -> str:
         if gap.real_case_can_close is False:
             return (f"{first} This result cannot close a real case and is user-confirmed, not bank-corroborated.")
         return (f"{first} The case is resolved as user-confirmed, not bank-corroborated.")
-    return ("ProofGap returned a status this narrator does not support. "
+    label = "Simulation only. " if gap.simulated is True else ""
+    return (f"{label}ProofGap returned a status this narrator does not support. "
             "No resolution is inferred; review the deterministic result and its listed gaps.")
 
 
@@ -475,7 +476,9 @@ def narration_text(case: CaseFacts, gap: GapFacts) -> str:
         text = (f"You confirmed the outcome of your {subject} after matching evidence. "
                 f"The case is user-confirmed{distinction}.{suffix}")
     else:
-        text = "This ProofGap status is not supported by the narrator. No outcome is inferred; review the deterministic result and its listed gaps."
+        label = "Simulation only. " if gap.simulated is True else ""
+        text = (f"{label}This ProofGap status is not supported by the narrator. "
+                "No outcome is inferred; review the deterministic result and its listed gaps.")
     if len(text.split()) > 40:  # Defensive: templates are intentionally well below this cap.
         raise NarrationInputError("narration template exceeds the word limit")
     return text

@@ -121,3 +121,51 @@ aws cloudformation deploy \
 ```
 
 **Security note:** Before exposing this deployment publicly, add authentication, user isolation, and HTTPS (ACM certificate on the ALB listener) before connecting any personal Gmail account.
+
+
+## wHACKiest developer workflow
+
+LifeAnchor includes the wHACKiest commit helper and README updater. Install the local CLI and initialize it from this repository root:
+
+```sh
+pipx install ./tools/whackiest-cli
+whackiest init
+```
+
+Normal commits open an editor with a suggested category and description; review or edit it before saving. Explicit commit messages are retained and must use one of the nine wHACKiest prefixes. The GitHub Actions workflow refreshes the managed README overview on relevant pushes. It uses repository files and the project brief, does not read .env* files, and requires no external API key. GitHub Actions must be allowed to write repository contents for its README update to commit.
+
+<!-- wHACKiest:generated:start -->
+## About LifeAnchor
+
+LifeAnchor helps people follow through on responsibilities by linking each original promise to evidence of completion. The Python/FastAPI web application supports case management, a persistent LifeLedger MCP service, optional read-only Gmail workflows, voice summaries, and n8n automations. Production can use PostgreSQL, with SQLite for local development.
+
+## Project category
+
+Web application
+
+### Features
+
+Describe the main user-facing workflows and pages.
+
+### Architecture
+
+Explain the client, server, and data flow.
+
+## Technologies
+
+Python, Docker, GitHub Actions
+
+## Getting started
+
+```sh
+python -m pip install -r requirements.txt
+python run.py
+```
+
+## Development and testing
+
+```sh
+python -m unittest discover -s tests -v
+```
+
+<!-- wHACKiest:generated:end -->

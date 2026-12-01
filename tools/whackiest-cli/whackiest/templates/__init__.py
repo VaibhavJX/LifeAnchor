@@ -1,0 +1,1 @@
+"""Packaged GitHub Actions assets."""

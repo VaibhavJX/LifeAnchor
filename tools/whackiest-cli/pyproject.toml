@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "whackiest-cli"
+version = "0.1.0"
+description = "Offline commit classification and project-specific README automation"
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = []
+
+[project.scripts]
+whackiest = "whackiest.cli:main"
+
+[tool.setuptools]
+packages = ["whackiest", "whackiest.templates"]
+include-package-data = true
+
+[tool.setuptools.package-data]
+"whackiest.templates" = ["*.yml", "*.py"]

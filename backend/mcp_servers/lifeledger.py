@@ -5,16 +5,22 @@ import sys
 import uuid
 from datetime import date, datetime, time, timezone
 from decimal import Decimal
+from typing import Annotated, Literal
 
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from sqlalchemy import delete, select
+from sqlalchemy.exc import SQLAlchemyError
 
 from backend.db import (
     Case,
     DraftApproval,
     EvidenceItem,
+    FollowupJob,
     McpToolLog,
     OwnershipError,
     User,
+    append_case_evidence,
+    enqueue_case_followup,
     owned_case,
     transaction,
 )
@@ -24,6 +30,140 @@ _ZERO_DECIMAL_CURRENCIES = {
     "UGX", "UYI", "VND", "VUV", "XAF", "XOF", "XPF",
 }
 _THREE_DECIMAL_CURRENCIES = {"BHD", "IQD", "JOD", "KWD", "LYD", "OMR", "TND"}
+_FINAL_STATES = {"credit_corroborated", "user_confirmed_resolved", "resolved"}
+_DECISION_STATES = {
+    "RETURN_ACKNOWLEDGED": "waiting",
+    "CLAIMED_PROCESSING": "claimed_processing",
+    "INSUFFICIENT_EVIDENCE": "insufficient_evidence",
+    "DISCREPANCY_FLAGGED": "discrepancy_flagged",
+    "REJECTED_MATCH": "rejected_match",
+    "CREDIT_CORROBORATED": "credit_corroborated",
+}
+
+CaseRef = Annotated[str, Field(min_length=1, max_length=40)]
+SourceRef = Annotated[str, Field(min_length=1, max_length=512)]
+Currency = Annotated[str, Field(pattern=r"^[A-Z]{3}$")]
+MinorAmount = Annotated[int, Field(strict=True, ge=0, le=2**63 - 1)]
+ReasonCode = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")]
+
+
+class EmptyArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class CaseArgs(EmptyArgs):
+    case_id: CaseRef
+
+
+MailVerdict = Literal["pass", "fail", "neutral", "none", "softfail", "temperror", "permerror", "policy", "unknown"]
+
+
+class MailAuth(EmptyArgs):
+    spf: MailVerdict | None = None
+    dkim: MailVerdict | None = None
+    dmarc: MailVerdict | None = None
+
+
+class EvidenceData(EmptyArgs):
+    evidence_type: Literal["return_accepted", "merchant_refund_claim", "bank_credit_alert", "other"]
+    source_mode: Literal["fixture_demo", "live_gmail", "manual"]
+    source_ref: SourceRef
+    sender_domain: Annotated[str, Field(max_length=255)] | None = None
+    authentication_results: MailAuth | None = None
+    order_id: Annotated[str, Field(max_length=160)] | None = None
+    amount_minor: MinorAmount | None = None
+    currency: Currency | None = None
+    txn_ref: Annotated[str, Field(max_length=255)] | None = None
+    event_at: AwareDatetime | None = None
+    evidence_quote: Annotated[str, Field(max_length=500)] | None = None
+    provenance_key: Annotated[str, Field(min_length=1, max_length=1024)] | None = None
+    provenance_sha256: Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")] | None = None
+
+
+class CreateCaseArgs(EmptyArgs):
+    title: Annotated[str, Field(min_length=3, max_length=160)]
+    category: Annotated[str, Field(max_length=40)] = "personal"
+    description: Annotated[str, Field(max_length=10000)] = ""
+    amount: Annotated[Decimal, Field(ge=0)] | None = None
+    amount_minor: MinorAmount | None = None
+    currency: Currency | None = None
+    order_id: Annotated[str, Field(max_length=160)] | None = None
+    merchant: Annotated[str, Field(max_length=240)] | None = None
+    source_ref: SourceRef = "user"
+    source_type: Annotated[str, Field(max_length=80)] = "manual"
+    due_at: Annotated[str, Field(max_length=64)] | None = None
+    promised_at: Annotated[str, Field(max_length=64)] | None = None
+    next_check_at: AwareDatetime | None = None
+    initial_evidence: EvidenceData | None = None
+
+
+class AppendEvidenceArgs(CaseArgs):
+    evidence: EvidenceData
+
+
+class CaseStateArgs(CaseArgs):
+    status: Literal["open", "waiting"]
+    reason_code: ReasonCode
+
+
+class VerificationArgs(CaseArgs):
+    decision: Literal["RETURN_ACKNOWLEDGED", "CLAIMED_PROCESSING", "INSUFFICIENT_EVIDENCE",
+                      "DISCREPANCY_FLAGGED", "REJECTED_MATCH", "CREDIT_CORROBORATED"]
+    reason_code: ReasonCode
+    evidence_ids: list[uuid.UUID] = Field(default_factory=list, max_length=25)
+
+
+class FixtureMail(EmptyArgs):
+    id: SourceRef
+    order_id: Annotated[str, Field(max_length=160)]
+    amount: Annotated[Decimal, Field(ge=0)]
+    status: Literal["issued"] = "issued"
+
+
+class FixtureFollowupArgs(CaseArgs):
+    email: FixtureMail | None = None
+
+
+class DraftArgs(CaseArgs):
+    draft_text: Annotated[str, Field(min_length=1, max_length=8000)] | None = None
+
+
+class ReviewArgs(CaseArgs):
+    action_id: CaseRef
+    decision: Literal["approve", "reject"]
+    draft_text: Annotated[str, Field(min_length=1, max_length=8000)] | None = None
+
+
+class ConfirmArgs(CaseArgs):
+    user_confirmed: bool = Field(default=False, strict=True)
+
+
+class QueueArgs(CaseArgs):
+    idempotency_key: Annotated[str, Field(min_length=1, max_length=200, pattern=r"^[\x21-\x7e]+$")]
+    next_check_at: AwareDatetime
+
+
+class LogArgs(EmptyArgs):
+    case_id: CaseRef | None = None
+    server: Literal["gmail_demo", "gmail_live"]
+    tool: Literal["search_return_email", "check_refund_update", "search_emails", "get_email_details"]
+    status: Literal["ok", "error"]
+    request_id: Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")] | None = None
+    duration_ms: Annotated[int, Field(ge=0, le=2**31 - 1)] | None = None
+
+
+TOOL_INPUTS = {
+    "get_cases": EmptyArgs, "get_case": CaseArgs, "create_life_case": CreateCaseArgs,
+    "append_evidence": AppendEvidenceArgs, "update_case_state": CaseStateArgs,
+    "record_verification_decision": VerificationArgs, "record_followup_check": FixtureFollowupArgs,
+    "prepare_followup_draft": DraftArgs, "review_draft": ReviewArgs,
+    "verify_completion": ConfirmArgs, "record_mcp_tool_log": LogArgs,
+    "create_followup_job": QueueArgs, "get_followup_jobs": CaseArgs, "reset_demo": EmptyArgs,
+}
+
+
+class ConflictError(Exception):
+    """The requested change conflicts with an existing durable record."""
 
 
 def _minor_unit_scale(currency):
@@ -54,6 +194,33 @@ def _major_amount(amount_minor, currency):
     return int(amount) if amount == amount.to_integral_value() else format(amount, "f")
 
 
+def _evidence_dict(row: EvidenceItem) -> dict:
+    return {
+        "evidence_id": str(row.id),
+        "source_ref": row.source_ref,
+        "source_mode": row.source_mode,
+        "type": row.evidence_type,
+        "observed_at": row.created_at.isoformat(),
+        "event_at": row.event_at.isoformat() if row.event_at else None,
+        "sender_domain": row.sender_domain,
+        "order_id": row.order_id,
+        "amount_minor": row.amount_minor,
+        "currency": row.currency,
+        "txn_ref": row.txn_ref,
+        "provenance_key": row.provenance_key,
+        "provenance_sha256": row.provenance_sha256,
+    }
+
+
+def _job_dict(row: FollowupJob) -> dict:
+    return {
+        "job_id": str(row.id), "status": row.status, "attempts": row.attempts,
+        "next_check_at": row.next_check_at.isoformat(), "created_at": row.created_at.isoformat(),
+        "last_attempt_at": row.last_attempt_at.isoformat() if row.last_attempt_at else None,
+        "last_error_code": row.last_error_code,
+    }
+
+
 def _case_dict(session, item: Case) -> dict:
     evidence = session.scalars(
         select(EvidenceItem).where(EvidenceItem.case_id == item.id, EvidenceItem.user_id == item.user_id)
@@ -78,43 +245,70 @@ def _case_dict(session, item: Case) -> dict:
         "promised_at": item.promised_at.isoformat() if item.promised_at else None,
         "next_check_at": item.next_check_at.isoformat() if item.next_check_at else None,
         "user_confirmed": int(item.user_confirmed),
-        "evidence": [
-            {
-                "source_ref": row.source_ref,
-                "type": row.evidence_type,
-                "observed_at": row.created_at.isoformat() if row.created_at else None,
-                "amount_minor": row.amount_minor,
-                "currency": row.currency,
-                "txn_ref": row.txn_ref,
-            }
-            for row in evidence
-        ],
+        "evidence": [_evidence_dict(row) for row in evidence],
         "timeline": item.timeline or [],
     }
 
 
-def _event(item: Case, label: str, detail: str) -> None:
+def _event(item: Case, label: str, detail: str, **metadata) -> None:
     timeline = list(item.timeline or [])
-    timeline.append({"time": now().isoformat(), "label": label, "detail": detail})
+    timeline.append({"time": now().isoformat(), "label": label, "detail": detail, **metadata})
     item.timeline = timeline
 
 
-def _record_log(session, tool_name, user_id, case_id=None, status="ok", summary=None):
+def _record_log(session, tool_name, user_id, case_id=None, status="ok", summary=None, *, source_mode=None):
     session.add(
         McpToolLog(
             user_id=user_id,
             case_id=case_id,
             server_name="lifeledger",
             tool_name=tool_name,
-            source_mode="fixture_demo",
+            source_mode=source_mode,
             status=status,
             summary=summary or {},
         )
     )
 
 
+def _append_evidence(session, case, evidence):
+    if (evidence["amount_minor"] is None) != (evidence["currency"] is None):
+        raise ValueError("Supply amount and currency together")
+    row, inserted = append_case_evidence(session, case, evidence)
+    if inserted:
+        _event(case, "Evidence appended", "A source was recorded for this case.",
+               kind="evidence", evidence_id=str(row.id), source_mode=row.source_mode)
+    return row, inserted
+
+
+def _record_decision(case, decision, status, reason_code, evidence_ids):
+    previous = case.status
+    if previous not in _FINAL_STATES:
+        case.status = status
+        if status in _FINAL_STATES:
+            case.resolved_at = now()
+    _event(case, "Verification decision", decision.replace("_", " ").capitalize(),
+           kind="verification", decision=decision, reason_code=reason_code,
+           previous_status=previous, status=case.status, evidence_ids=[str(ref) for ref in evidence_ids])
+
+
+def _decision_evidence(session, case, evidence_ids):
+    if not evidence_ids:
+        return []
+    ids = set(evidence_ids)
+    rows = session.scalars(select(EvidenceItem).where(
+        EvidenceItem.id.in_(ids), EvidenceItem.case_id == case.id, EvidenceItem.user_id == case.user_id,
+    )).all()
+    if len(rows) != len(ids):
+        foreign = session.scalar(select(EvidenceItem.id).where(
+            EvidenceItem.id.in_(ids), EvidenceItem.user_id != case.user_id,
+        ).limit(1))
+        raise OwnershipError(403 if foreign is not None else 404)
+    return rows
+
+
 def execute(name, args, user_id):
-    """Execute a legacy LifeLedger tool and persist its result atomically."""
+    """Run a LifeLedger tool for the authenticated backend actor."""
+    args = TOOL_INPUTS[name].model_validate(args).model_dump()
     with transaction() as session:
         user = session.get(User, user_id)
         if user is None or not user.is_active:
@@ -151,14 +345,16 @@ def execute(name, args, user_id):
             }
 
         if name == "create_life_case":
-            amount = args.get("amount")
-            currency = args.get("currency") or ("INR" if amount is not None else None)
-            amount_minor = None
+            amount = args["amount"]
+            currency = args["currency"] or ("INR" if amount is not None else None)
+            amount_minor = args["amount_minor"]
             if amount is not None:
-                minor = Decimal(str(amount)) * _minor_unit_scale(currency)
-                if minor != minor.to_integral_value():
+                minor = amount * _minor_unit_scale(currency)
+                if amount_minor is not None or minor != minor.to_integral_value() or minor >= 2**63:
                     raise ValueError("Amount has more precision than the currency supports")
                 amount_minor = int(minor)
+            if (amount_minor is None) != (currency is None):
+                raise ValueError("Supply amount and currency together")
 
             item = Case(
                 case_ref="LA-" + uuid.uuid4().hex[:8].upper(),
@@ -182,6 +378,8 @@ def execute(name, args, user_id):
             _event(item, "Case created", "Responsibility saved with source and deadline")
             session.add(item)
             session.flush()
+            if args["initial_evidence"] is not None:
+                _append_evidence(session, item, args["initial_evidence"])
             _record_log(session, name, user_id, item.id, summary={"case_ref": item.case_ref})
             return {"case_id": item.case_ref, "status": item.status}
 
@@ -192,53 +390,101 @@ def execute(name, args, user_id):
             return {"reset": True}
 
         case_ref = args.get("case_id")
-        item = owned_case(session, case_ref, user_id, lock=name != "get_case")
+        item = None
+        if case_ref:
+            write_tools = name not in {"get_case", "get_followup_jobs", "record_mcp_tool_log"}
+            item = owned_case(session, case_ref, user_id, lock=write_tools)
+
+        if name == "record_mcp_tool_log":
+            log = McpToolLog(
+                user_id=user_id, case_id=item.id if item else None, server_name=args["server"],
+                tool_name=args["tool"], status=args["status"], request_id=args["request_id"],
+                duration_ms=args["duration_ms"], source_mode="fixture_demo" if args["server"] == "gmail_demo" else "live_gmail",
+            )
+            session.add(log)
+            session.flush()
+            return {"log_id": str(log.id)}
 
         if name == "get_case":
             _record_log(session, name, user_id, item.id)
             return {"case": _case_dict(session, item)}
 
+        if name == "append_evidence":
+            row, inserted = _append_evidence(session, item, args["evidence"])
+            _record_log(session, name, user_id, item.id, summary={"inserted": inserted}, source_mode=row.source_mode)
+            return {"evidence": _evidence_dict(row), "already_existing": not inserted}
+
+        if name == "update_case_state":
+            if item.status in _FINAL_STATES:
+                raise ConflictError()
+            if item.status != args["status"]:
+                _event(item, "Case state updated", "The tracking state changed.", kind="state",
+                       previous_status=item.status, status=args["status"], reason_code=args["reason_code"])
+                item.status = args["status"]
+            _record_log(session, name, user_id, item.id, summary={"status": item.status})
+            return {"status": item.status}
+
+        if name == "record_verification_decision":
+            decision = args["decision"]
+            evidence = _decision_evidence(session, item, args["evidence_ids"])
+            required_type = {"RETURN_ACKNOWLEDGED": "return_accepted", "CLAIMED_PROCESSING": "merchant_refund_claim",
+                             "CREDIT_CORROBORATED": "bank_credit_alert"}.get(decision)
+            if required_type and not any(row.evidence_type == required_type and row.source_mode in {"fixture_demo", "live_gmail"}
+                                         for row in evidence):
+                raise ValueError("Decision requires evidence of the corresponding type")
+            _record_decision(item, decision, _DECISION_STATES[decision], args["reason_code"],
+                             [row.id for row in evidence])
+            _record_log(session, name, user_id, item.id, summary={"decision": decision, "status": item.status})
+            return {"decision": decision, "status": item.status}
+
+        if name == "create_followup_job":
+            job, inserted = enqueue_case_followup(session, item, args["idempotency_key"], args["next_check_at"])
+            if job.case_id != item.id:
+                raise ConflictError()
+            if inserted:
+                if item.next_check_at is None or job.next_check_at < item.next_check_at:
+                    item.next_check_at = job.next_check_at
+                _event(item, "Follow-up queued", "A follow-up job was saved.", kind="followup", job_id=str(job.id))
+            _record_log(session, name, user_id, item.id, summary={"inserted": inserted})
+            return _job_dict(job)
+
+        if name == "get_followup_jobs":
+            jobs = session.scalars(select(FollowupJob).where(
+                FollowupJob.case_id == item.id, FollowupJob.user_id == user_id,
+            ).order_by(FollowupJob.created_at.desc())).all()
+            _record_log(session, name, user_id, item.id, summary={"job_count": len(jobs)})
+            return {"jobs": [_job_dict(job) for job in jobs]}
+
         if name == "record_followup_check":
-            email = args.get("email")
-            if not email:
-                item.status = "waiting"
+            email = args["email"]
+            evidence_ids = []
+            if email is None:
+                decision, reason, status = "INSUFFICIENT_EVIDENCE", "no_fixture_match", "waiting"
                 result = "No new confirmation found. This does not prove the refund failed."
             else:
-                amount = email.get("amount")
-                amount_minor = (
-                    int(Decimal(str(amount)) * _minor_unit_scale(item.currency)) if amount is not None else None
-                )
-                if str(email.get("order_id")) != str(item.order_id) or amount_minor != item.amount_minor:
-                    item.status = "waiting"
+                amount_minor = email["amount"] * _minor_unit_scale(item.currency)
+                if email["order_id"] != item.order_id:
+                    decision, reason, status = "REJECTED_MATCH", "order_mismatch", "waiting"
+                    result = "Confirmation mismatch. Keep case open."
+                elif amount_minor != item.amount_minor:
+                    decision, reason, status = "DISCREPANCY_FLAGGED", "amount_mismatch", "waiting"
                     result = "Confirmation mismatch. Keep case open."
                 else:
-                    item.status = "awaiting_user_confirmation"
-                    evidence = EvidenceItem(
-                        case_id=item.id,
-                        user_id=user_id,
-                        evidence_type="merchant_refund_claim",
-                        source_mode="fixture_demo",
-                        source_ref=email.get("id"),
-                        order_id=str(email.get("order_id")),
-                        amount_minor=amount_minor,
-                        currency=item.currency,
-                        event_at=now(),
-                    )
-                    exists = session.scalar(select(EvidenceItem.id).where(
-                        EvidenceItem.case_id == item.id, EvidenceItem.user_id == user_id,
-                        EvidenceItem.source_mode == "fixture_demo", EvidenceItem.source_ref == evidence.source_ref,
-                    ))
-                    if exists is None:
-                        session.add(evidence)
+                    evidence, _ = _append_evidence(session, item, {
+                        "evidence_type": "merchant_refund_claim", "source_mode": "fixture_demo",
+                        "source_ref": email["id"], "order_id": email["order_id"],
+                        "amount_minor": int(amount_minor), "currency": item.currency,
+                    })
+                    evidence_ids.append(evidence.id)
+                    decision, reason, status = "CLAIMED_PROCESSING", "merchant_issued", "awaiting_user_confirmation"
                     result = "Merchant reports refund issued; ask user to confirm bank receipt."
-            _event(item, "Follow-up checked", result)
-            session.flush()
-            _record_log(session, name, user_id, item.id, summary={"status": item.status})
+            _record_decision(item, decision, status, reason, evidence_ids)
+            _record_log(session, name, user_id, item.id, summary={"status": item.status}, source_mode="fixture_demo")
             return {"status": item.status, "message": result}
 
         if name == "prepare_followup_draft":
             action_ref = "ACT-" + uuid.uuid4().hex[:8].upper()
-            body = (
+            body = args["draft_text"] or (
                 f"Hello, I am following up on order #{item.order_id or 'unknown'} "
                 "and my pending refund. Could you please confirm the status? Thank you."
             )
@@ -268,37 +514,47 @@ def execute(name, args, user_id):
                     DraftApproval.approval_ref == args["action_id"],
                 ))
                 raise OwnershipError(403 if owner is not None and owner != user_id else 404)
-            decision = args.get("decision")
-            if decision not in ("approve", "reject"):
-                raise ValueError("Invalid decision")
-            approval.status = "approved_not_sent" if decision == "approve" else "rejected"
+            decision = args["decision"]
+            status = "approved_not_sent" if decision == "approve" else "rejected"
+            if approval.status != "pending":
+                if approval.status != status or (args["draft_text"] is not None and args["draft_text"] != approval.draft_text):
+                    raise ConflictError()
+                _record_log(session, name, user_id, item.id, summary={"decision": decision, "repeated": True})
+                return {"status": approval.status, "sent": False}
+            if args["draft_text"] is not None:
+                approval.draft_text = args["draft_text"]
+            approval.status = status
             approval.reviewed_at = now()
             approval.reviewed_by = user_id
             _event(
                 item,
                 "Draft reviewed",
                 "Approval recorded; no external email sent" if decision == "approve" else "Draft rejected",
+                kind="approval", approval_id=approval.approval_ref, decision=decision,
             )
             session.flush()
             _record_log(session, name, user_id, item.id, summary={"decision": decision})
             return {"status": approval.status, "sent": False}
 
         if name == "verify_completion":
-            has_evidence = session.scalar(
-                select(EvidenceItem.id).where(EvidenceItem.case_id == item.id, EvidenceItem.user_id == user_id)
-                .limit(1)
-            )
-            if not has_evidence:
+            matching_claim = None
+            if item.order_id is not None and item.amount_minor is not None and item.currency is not None:
+                matching_claim = session.scalar(select(EvidenceItem.id).where(
+                    EvidenceItem.case_id == item.id, EvidenceItem.user_id == user_id,
+                    EvidenceItem.evidence_type == "merchant_refund_claim",
+                    EvidenceItem.order_id == item.order_id, EvidenceItem.amount_minor == item.amount_minor,
+                    EvidenceItem.currency == item.currency,
+                    EvidenceItem.source_mode.in_(["fixture_demo", "live_gmail"]),
+                ).limit(1))
+            if matching_claim is None:
                 _record_log(session, name, user_id, item.id, summary={"verified": False})
                 return {"status": item.status, "verified": False, "reason": "No matching evidence"}
-            if not args.get("user_confirmed"):
+            if not args["user_confirmed"]:
                 _record_log(session, name, user_id, item.id, summary={"verified": False})
                 return {"status": item.status, "verified": False, "reason": "User receipt confirmation needed"}
             item.user_confirmed = True
-            item.status = "user_confirmed_resolved"
-            item.resolved_at = now()
-            _event(item, "Verified", "Merchant evidence and owner-confirmed receipt; not bank-corroborated")
-            session.flush()
+            _record_decision(item, "USER_CONFIRMED_RESOLVED", "user_confirmed_resolved",
+                             "owner_confirmed_receipt", [matching_claim])
             _record_log(session, name, user_id, item.id, summary={"verified": True, "status": item.status})
             # Keep the existing MCP response shape for the current UI/tests.
             return {"status": "resolved", "verification_status": item.status, "verified": True}
@@ -306,29 +562,32 @@ def execute(name, args, user_id):
         raise ValueError("Tool not found")
 
 
-NAMES = [
-    "get_cases",
-    "get_case",
-    "create_life_case",
-    "record_followup_check",
-    "prepare_followup_draft",
-    "review_draft",
-    "verify_completion",
-    "reset_demo",
-]
+def _record_failed_call(name, user_id, code):
+    if user_id is None or not isinstance(name, str) or name not in TOOL_INPUTS:
+        return
+    try:
+        with transaction() as session:
+            user = session.get(User, user_id)
+            if user is not None and user.is_active:
+                _record_log(session, name, user_id, status="error", summary={"rpc_code": code})
+    except (SQLAlchemyError, RuntimeError):
+        # Logging must not replace the original safe response if storage is down.
+        pass
 
 
 def respond(message):
     message_id = message.get("id")
     if message_id is None:
         return
+    name = None
+    user_id = None
     try:
         method = message.get("method")
         if method == "initialize":
             result = {
                 "protocolVersion": "2024-11-05",
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "LifeLedger", "version": "0.2"},
+                "serverInfo": {"name": "LifeLedger", "version": "0.3"},
             }
         elif method == "tools/list":
             result = {
@@ -336,29 +595,36 @@ def respond(message):
                     {
                         "name": name,
                         "description": name.replace("_", " "),
-                        "inputSchema": {"type": "object", "additionalProperties": True},
+                        "inputSchema": schema.model_json_schema(),
                     }
-                    for name in NAMES
+                    for name, schema in TOOL_INPUTS.items()
                 ]
             }
         elif method == "tools/call":
             params = message.get("params", {})
+            name = params.get("name")
             actor = params.get("_meta", {}).get("lifeanchor/actor_id")
             try:
                 user_id = uuid.UUID(actor)
             except (AttributeError, TypeError, ValueError):
                 raise OwnershipError(401) from None
-            payload = execute(params.get("name"), params.get("arguments", {}), user_id)
+            payload = execute(name, params.get("arguments", {}), user_id)
             result = {"content": [{"type": "text", "text": json.dumps(payload)}]}
         else:
             raise ValueError("Unknown MCP method")
         print(json.dumps({"jsonrpc": "2.0", "id": message_id, "result": result}), flush=True)
     except OwnershipError as exc:
         code = {401: -32001, 403: -32003, 404: -32004}[exc.status_code]
+        _record_failed_call(name, user_id, code)
         print_error(message_id, code, "Access denied or resource unavailable.")
+    except ConflictError:
+        _record_failed_call(name, user_id, -32009)
+        print_error(message_id, -32009, "The requested change conflicts with an existing record.")
     except (ValueError, KeyError):
+        _record_failed_call(name, user_id, -32602)
         print_error(message_id, -32602, "Invalid tool request.")
     except Exception:
+        _record_failed_call(name, user_id, -32000)
         print_error(message_id, -32000, "LifeLedger request failed.")
 
 

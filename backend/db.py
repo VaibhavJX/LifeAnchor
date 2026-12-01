@@ -35,6 +35,7 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship, sessionmaker
@@ -325,3 +326,34 @@ def owned_case(session: Session, case_ref: str, user_id: uuid.UUID, *, lock: boo
         return case
     exists = session.scalar(select(Case.id).where(Case.case_ref == case_ref))
     raise OwnershipError(403 if exists is not None else 404)
+
+
+def append_case_evidence(session: Session, case: Case, values: dict) -> tuple[EvidenceItem, bool]:
+    inserted = session.scalar(
+        pg_insert(EvidenceItem)
+        .values(**values, case_id=case.id, user_id=case.user_id)
+        .on_conflict_do_nothing(constraint="uq_evidence_case_source")
+        .returning(EvidenceItem)
+    )
+    if inserted is not None:
+        return inserted, True
+    existing = session.scalars(select(EvidenceItem).where(
+        EvidenceItem.case_id == case.id, EvidenceItem.user_id == case.user_id,
+        EvidenceItem.source_mode == values["source_mode"], EvidenceItem.source_ref == values["source_ref"],
+    )).one()
+    return existing, False
+
+
+def enqueue_case_followup(session: Session, case: Case, key: str, due_at: datetime) -> tuple[FollowupJob, bool]:
+    inserted = session.scalar(
+        pg_insert(FollowupJob)
+        .values(case_id=case.id, user_id=case.user_id, idempotency_key=key, next_check_at=due_at)
+        .on_conflict_do_nothing(constraint="uq_followup_user_idempotency")
+        .returning(FollowupJob)
+    )
+    if inserted is not None:
+        return inserted, True
+    existing = session.scalars(select(FollowupJob).where(
+        FollowupJob.user_id == case.user_id, FollowupJob.idempotency_key == key,
+    )).one()
+    return existing, False

@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 
 from backend.db import User, get_session_factory, transaction
 from backend.main import app
+from backend.mcp_bridge import call_mcp
 
 
 class AuthenticationTests(unittest.TestCase):
@@ -126,11 +127,12 @@ class AuthenticationTests(unittest.TestCase):
 
         self.assert_error(self.client.get(f"/api/cases/{first}", headers=other_auth), 403, "forbidden")
         self.assert_error(self.client.get("/api/cases/unknown", headers=other_auth), 404, "not_found")
-        with patch("backend.main.call_mcp") as tool:
+        with patch("backend.main.call_mcp", wraps=call_mcp) as tool:
             response = self.client.post("/api/demo/check", headers=other_auth,
                                         json={"case_id": first, "scenario": "matching_issued"})
             self.assert_error(response, 403, "forbidden")
-            tool.assert_not_called()
+            self.assertEqual([(call.args[0], call.args[1]) for call in tool.call_args_list],
+                             [("lifeledger", "get_case")])
         for route, payload in (
             ("draft", {"case_id": first}),
             ("verify", {"case_id": first}),

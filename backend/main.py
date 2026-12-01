@@ -4,11 +4,12 @@ import logging
 import os
 from pathlib import Path
 from subprocess import SubprocessError
-from typing import Literal
+from time import monotonic
+from typing import Annotated, Literal
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from fastapi import Depends, FastAPI, Request
+from fastapi import Depends, FastAPI, Header, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
@@ -17,7 +18,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from starlette.exceptions import HTTPException
 
 from .auth import ApiError, CurrentUser, require_service_token, router as auth_router
-from .db import McpToolLog, OwnershipError, get_session_factory, health_check, owned_case, transaction
+from .db import health_check, utc_now
 from .mcp_bridge import ToolError, call_mcp
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -94,11 +95,6 @@ def _resource_error(status):
     return ApiError(404, "not_found", "The requested resource was not found.")
 
 
-@app.exception_handler(OwnershipError)
-async def ownership_error(request, exc):
-    return await api_error(request, _resource_error(exc.status_code))
-
-
 def _mcp(server, tool, user_id, args=None):
     try:
         return call_mcp(server, tool, args, actor_id=user_id)
@@ -110,23 +106,35 @@ def _mcp(server, tool, user_id, args=None):
                            {"WWW-Authenticate": "Bearer"}) from None
         if exc.code == -32602:
             raise ApiError(400, "invalid_tool_input", "The tool request is invalid.") from None
+        if exc.code == -32009:
+            raise ApiError(409, "conflict", "The requested change conflicts with an existing record.") from None
         raise ApiError(503, "tool_unavailable", "The requested tool is unavailable.") from None
     except (ValueError, KeyError, IndexError, OSError, SubprocessError):
         raise ApiError(503, "tool_unavailable", "The requested tool is unavailable.") from None
 
 
-def _fixture_mail(user_id, tool, args, *, case_id=None):
+def _fixture_mail(request, user_id, tool, args, *, case_id=None):
     mode = os.getenv("GMAIL_MODE", "demo")
     if mode == "live" and str(user_id) != os.getenv("GMAIL_MAILBOX_OWNER_ID"):
         raise ApiError(403, "forbidden", "Access to this mailbox is forbidden.")
     if mode != "demo":
         raise ApiError(503, "gmail_unavailable", "Live Gmail is unavailable.")
-    result = _mcp("gmail_demo", tool, user_id, args)
-    with transaction() as session:
-        session.add(McpToolLog(
-            user_id=user_id, case_id=case_id, server_name="gmail_demo",
-            tool_name=tool, source_mode="fixture_demo", status="ok",
-        ))
+    start = monotonic()
+    log_args = {"server": "gmail_demo", "tool": tool, "case_id": case_id,
+                "request_id": request.state.request_id}
+    try:
+        result = _mcp("gmail_demo", tool, user_id, args)
+    except ApiError:
+        try:
+            _mcp("lifeledger", "record_mcp_tool_log", user_id, {
+                **log_args, "status": "error", "duration_ms": int((monotonic() - start) * 1000),
+            })
+        except ApiError:
+            logger.warning("MCP log unavailable for request %s", request.state.request_id)
+        raise
+    _mcp("lifeledger", "record_mcp_tool_log", user_id, {
+        **log_args, "status": "ok", "duration_ms": int((monotonic() - start) * 1000),
+    })
     return result
 
 
@@ -152,6 +160,7 @@ class Followup(CaseId):
 class Review(CaseId):
     action_id: str = Field(min_length=1, max_length=40)
     decision: Literal["approve", "reject"]
+    draft_text: str | None = Field(default=None, min_length=1, max_length=8000)
 
 
 class SchedulerRun(StrictRequest):
@@ -188,8 +197,8 @@ def create_case(item: NewCase, user_id: CurrentUser):
 
 
 @app.post("/api/demo/discover")
-def discover(user_id: CurrentUser, _item: StrictRequest | None = None):
-    found = _fixture_mail(user_id, "search_return_email", {"query": "order 1042"})
+def discover(request: Request, user_id: CurrentUser, _item: StrictRequest | None = None):
+    found = _fixture_mail(request, user_id, "search_return_email", {"query": "order 1042"})
     email = found["email"]
     for case in _mcp("lifeledger", "get_cases", user_id)["cases"]:
         if case["source_ref"] == email["id"]:
@@ -199,16 +208,19 @@ def discover(user_id: CurrentUser, _item: StrictRequest | None = None):
         "description": "Awaiting refund from " + email["merchant"], "source_ref": email["id"],
         "source_type": "Gmail fixture", "amount": email["amount"], "order_id": email["order_id"],
         "merchant": email["merchant"], "due_at": email["expected_date"],
+        "initial_evidence": {
+            "evidence_type": "return_accepted", "source_mode": "fixture_demo", "source_ref": email["id"],
+            "order_id": email["order_id"], "amount_minor": email["amount"] * 100, "currency": "INR",
+        },
     })
     return {**result, "source": email, "simulated": True}
 
 
 @app.post("/api/demo/check")
-def check(item: Followup, user_id: CurrentUser):
-    with get_session_factory()() as session:
-        case_db_id = owned_case(session, item.case_id, user_id).id
-    email = _fixture_mail(user_id, "check_refund_update", {"scenario": item.scenario},
-                          case_id=case_db_id)["email"]
+def check(request: Request, item: Followup, user_id: CurrentUser):
+    _mcp("lifeledger", "get_case", user_id, {"case_id": item.case_id})
+    email = _fixture_mail(request, user_id, "check_refund_update", {"scenario": item.scenario},
+                          case_id=item.case_id)["email"]
     return _mcp("lifeledger", "record_followup_check", user_id,
                 {"case_id": item.case_id, "email": email})
 
@@ -232,6 +244,22 @@ def verify(item: CaseId, user_id: CurrentUser):
 @app.post("/api/demo/reset")
 def reset(user_id: CurrentUser, _item: StrictRequest | None = None):
     return _mcp("lifeledger", "reset_demo", user_id)
+
+
+@app.post("/api/cases/{case_id}/followups", status_code=202)
+def queue_followup(
+    case_id: str, user_id: CurrentUser,
+    key: Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=200, pattern=r"^[\x21-\x7e]+$")],
+    _item: StrictRequest | None = None,
+):
+    return _mcp("lifeledger", "create_followup_job", user_id, {
+        "case_id": case_id, "idempotency_key": key, "next_check_at": utc_now().isoformat(),
+    })
+
+
+@app.get("/api/cases/{case_id}/followups")
+def list_followups(case_id: str, user_id: CurrentUser):
+    return _mcp("lifeledger", "get_followup_jobs", user_id, {"case_id": case_id})
 
 
 @app.post("/api/internal/followups/run", dependencies=[Depends(require_service_token)])

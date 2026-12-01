@@ -1,0 +1,384 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  LifeAnchor single-Region AWS deployment on Amazon ECS Fargate with an
+  Application Load Balancer, Amazon ECR repository, CloudWatch Logs, and
+  optional AWS Secrets Manager references for Gmail read-only MCP, ElevenLabs,
+  and n8n.
+
+Parameters:
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: VPC ID in your selected AWS Region.
+  SubnetIds:
+    Type: List<AWS::EC2::Subnet::Id>
+    Description: At least two public subnets in the selected VPC for the ALB and Fargate tasks.
+  ImageTag:
+    Type: String
+    Default: latest
+    Description: Container image tag in the stack ECR repository.
+  DesiredCount:
+    Type: Number
+    Default: 1
+    MinValue: 0
+    MaxValue: 10
+    Description: Number of ECS Fargate tasks to run.
+  DBInstanceClass:
+    Type: String
+    Default: db.t4g.micro
+    Description: RDS PostgreSQL instance class.
+  GmailMode:
+    Type: String
+    Default: fixture
+    AllowedValues:
+      - fixture
+      - live
+    Description: Gmail MCP mode ("fixture" for demo data, "live" for OAuth read-only).
+  GmailSecretArn:
+    Type: String
+    Default: ""
+    Description: Optional Secrets Manager ARN containing GMAIL_CLIENT_ID, GMAIL_CLIENT_SECRET, GMAIL_REFRESH_TOKEN JSON keys.
+  ElevenLabsSecretArn:
+    Type: String
+    Default: ""
+    Description: Optional Secrets Manager ARN containing ELEVENLABS_API_KEY.
+  N8nWebhookUrl:
+    Type: String
+    Default: ""
+    Description: Optional n8n webhook URL to attach scheduled follow-up workflows.
+  N8nSecretArn:
+    Type: String
+    Default: ""
+    Description: Optional Secrets Manager ARN containing N8N_API_KEY and N8N_WEBHOOK_SECRET JSON keys.
+
+Conditions:
+  HasGmailSecret: !Not [!Equals [!Ref GmailSecretArn, ""]]
+  HasElevenLabsSecret: !Not [!Equals [!Ref ElevenLabsSecretArn, ""]]
+  HasN8nSecret: !Not [!Equals [!Ref N8nSecretArn, ""]]
+
+Resources:
+  ECRRepository:
+    Type: AWS::ECR::Repository
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      RepositoryName: !Sub "${AWS::StackName}-app"
+      ImageScanningConfiguration:
+        ScanOnPush: true
+      EncryptionConfiguration:
+        EncryptionType: AES256
+      LifecyclePolicy:
+        LifecyclePolicyText: |
+          {
+            "rules": [
+              {
+                "rulePriority": 1,
+                "description": "Keep last 10 images",
+                "selection": {
+                  "tagStatus": "any",
+                  "countType": "imageCountMoreThan",
+                  "countNumber": 10
+                },
+                "action": {
+                  "type": "expire"
+                }
+              }
+            ]
+          }
+
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      LogGroupName: !Sub "/ecs/${AWS::StackName}"
+      RetentionInDays: 30
+
+  ALBSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Allow HTTP traffic to LifeAnchor ALB
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+      SecurityGroupEgress:
+        - IpProtocol: -1
+          CidrIp: 0.0.0.0/0
+
+  TaskSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Allow ALB traffic to LifeAnchor ECS tasks on port 8000
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 8000
+          ToPort: 8000
+          SourceSecurityGroupId: !Ref ALBSecurityGroup
+      SecurityGroupEgress:
+        - IpProtocol: -1
+          CidrIp: 0.0.0.0/0
+
+  DBSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Allow PostgreSQL access only from LifeAnchor ECS tasks
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 5432
+          ToPort: 5432
+          SourceSecurityGroupId: !Ref TaskSecurityGroup
+      SecurityGroupEgress:
+        - IpProtocol: -1
+          CidrIp: 0.0.0.0/0
+
+  DBSubnetGroup:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupDescription: Subnets for LifeAnchor RDS PostgreSQL
+      SubnetIds: !Ref SubnetIds
+
+  DBSecret:
+    Type: AWS::SecretsManager::Secret
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Name: !Sub "${AWS::StackName}-db-credentials"
+      Description: Master credentials for LifeAnchor RDS PostgreSQL
+      GenerateSecretString:
+        SecretStringTemplate: '{"username": "lifeanchor"}'
+        GenerateStringKey: password
+        PasswordLength: 24
+        ExcludePunctuation: true
+
+  RDSInstance:
+    Type: AWS::RDS::DBInstance
+    DeletionPolicy: Snapshot
+    UpdateReplacePolicy: Snapshot
+    Properties:
+      DBInstanceIdentifier: !Sub "${AWS::StackName}-pg"
+      Engine: postgres
+      EngineVersion: "16"
+      DBInstanceClass: !Ref DBInstanceClass
+      AllocatedStorage: 20
+      StorageType: gp3
+      StorageEncrypted: true
+      DBName: lifeanchor
+      MasterUsername: !Sub "{{resolve:secretsmanager:${DBSecret}:SecretString:username}}"
+      MasterUserPassword: !Sub "{{resolve:secretsmanager:${DBSecret}:SecretString:password}}"
+      PubliclyAccessible: false
+      DBSubnetGroupName: !Ref DBSubnetGroup
+      VPCSecurityGroups:
+        - !Ref DBSecurityGroup
+      BackupRetentionPeriod: 7
+
+  TaskExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy
+      Policies:
+        - PolicyName: ReadDBSecret
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref DBSecret
+        - !If
+          - HasGmailSecret
+          - PolicyName: ReadGmailSecret
+            PolicyDocument:
+              Version: "2012-10-17"
+              Statement:
+                - Effect: Allow
+                  Action: secretsmanager:GetSecretValue
+                  Resource: !Ref GmailSecretArn
+          - !Ref AWS::NoValue
+        - !If
+          - HasElevenLabsSecret
+          - PolicyName: ReadElevenLabsSecret
+            PolicyDocument:
+              Version: "2012-10-17"
+              Statement:
+                - Effect: Allow
+                  Action: secretsmanager:GetSecretValue
+                  Resource: !Ref ElevenLabsSecretArn
+          - !Ref AWS::NoValue
+        - !If
+          - HasN8nSecret
+          - PolicyName: ReadN8nSecret
+            PolicyDocument:
+              Version: "2012-10-17"
+              Statement:
+                - Effect: Allow
+                  Action: secretsmanager:GetSecretValue
+                  Resource: !Ref N8nSecretArn
+          - !Ref AWS::NoValue
+
+  TaskRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+
+  ECSCluster:
+    Type: AWS::ECS::Cluster
+    Properties:
+      ClusterName: !Sub "${AWS::StackName}-cluster"
+
+  LoadBalancer:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Properties:
+      Name: !Sub "${AWS::StackName}-alb"
+      Scheme: internet-facing
+      Type: application
+      Subnets: !Ref SubnetIds
+      SecurityGroups:
+        - !Ref ALBSecurityGroup
+
+  TargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: !Sub "${AWS::StackName}-tg"
+      Port: 8000
+      Protocol: HTTP
+      TargetType: ip
+      VpcId: !Ref VpcId
+      HealthCheckPath: /api/health
+      HealthCheckIntervalSeconds: 30
+      HealthyThresholdCount: 2
+      UnhealthyThresholdCount: 3
+
+  Listener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref LoadBalancer
+      Port: 80
+      Protocol: HTTP
+      DefaultActions:
+        - Type: forward
+          TargetGroupArn: !Ref TargetGroup
+
+  TaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: !Sub "${AWS::StackName}-task"
+      NetworkMode: awsvpc
+      RequiresCompatibilities:
+        - FARGATE
+      Cpu: "256"
+      Memory: "512"
+      ExecutionRoleArn: !GetAtt TaskExecutionRole.Arn
+      TaskRoleArn: !GetAtt TaskRole.Arn
+      ContainerDefinitions:
+        - Name: lifeanchor
+          Image: !Sub "${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/${ECRRepository}:${ImageTag}"
+          Essential: true
+          PortMappings:
+            - ContainerPort: 8000
+              Protocol: tcp
+          Environment:
+            - Name: PGHOST
+              Value: !GetAtt RDSInstance.Endpoint.Address
+            - Name: PGPORT
+              Value: "5432"
+            - Name: PGDATABASE
+              Value: lifeanchor
+            - Name: GMAIL_MODE
+              Value: !Ref GmailMode
+            - Name: N8N_WEBHOOK_URL
+              Value: !Ref N8nWebhookUrl
+          Secrets:
+            - Name: PGUSER
+              ValueFrom: !Sub "${DBSecret}:username::"
+            - Name: PGPASSWORD
+              ValueFrom: !Sub "${DBSecret}:password::"
+            - !If
+              - HasGmailSecret
+              - Name: GMAIL_CLIENT_ID
+                ValueFrom: !Sub "${GmailSecretArn}:GMAIL_CLIENT_ID::"
+              - !Ref AWS::NoValue
+            - !If
+              - HasGmailSecret
+              - Name: GMAIL_CLIENT_SECRET
+                ValueFrom: !Sub "${GmailSecretArn}:GMAIL_CLIENT_SECRET::"
+              - !Ref AWS::NoValue
+            - !If
+              - HasGmailSecret
+              - Name: GMAIL_REFRESH_TOKEN
+                ValueFrom: !Sub "${GmailSecretArn}:GMAIL_REFRESH_TOKEN::"
+              - !Ref AWS::NoValue
+            - !If
+              - HasElevenLabsSecret
+              - Name: ELEVENLABS_API_KEY
+                ValueFrom: !Sub "${ElevenLabsSecretArn}:ELEVENLABS_API_KEY::"
+              - !Ref AWS::NoValue
+            - !If
+              - HasN8nSecret
+              - Name: N8N_API_KEY
+                ValueFrom: !Sub "${N8nSecretArn}:N8N_API_KEY::"
+              - !Ref AWS::NoValue
+            - !If
+              - HasN8nSecret
+              - Name: N8N_WEBHOOK_SECRET
+                ValueFrom: !Sub "${N8nSecretArn}:N8N_WEBHOOK_SECRET::"
+              - !Ref AWS::NoValue
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref LogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: ecs
+
+  ECSService:
+    Type: AWS::ECS::Service
+    DependsOn: Listener
+    Properties:
+      ServiceName: !Sub "${AWS::StackName}-service"
+      Cluster: !Ref ECSCluster
+      TaskDefinition: !Ref TaskDefinition
+      DesiredCount: !Ref DesiredCount
+      LaunchType: FARGATE
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: ENABLED
+          Subnets: !Ref SubnetIds
+          SecurityGroups:
+            - !Ref TaskSecurityGroup
+      LoadBalancers:
+        - ContainerName: lifeanchor
+          ContainerPort: 8000
+          TargetGroupArn: !Ref TargetGroup
+
+Outputs:
+  ServiceURL:
+    Description: Public ALB endpoint for LifeAnchor
+    Value: !Sub "http://${LoadBalancer.DNSName}"
+  ECRRepositoryUri:
+    Description: ECR repository URI for pushing the container image
+    Value: !GetAtt ECRRepository.RepositoryUri
+  ClusterName:
+    Description: ECS cluster name
+    Value: !Ref ECSCluster
+  ServiceName:
+    Description: ECS service name
+    Value: !GetAtt ECSService.Name
+  RDSEndpoint:
+    Description: RDS PostgreSQL endpoint address
+    Value: !GetAtt RDSInstance.Endpoint.Address

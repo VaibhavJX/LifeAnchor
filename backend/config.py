@@ -21,7 +21,7 @@ def load_dotenv(env_path: Path | None = None) -> None:
         key, val = line.split("=", 1)
         key = key.strip()
         val = val.strip().strip('"').strip("'")
-        if key and key not in os.environ:
+        if key and not os.environ.get(key):
             os.environ[key] = val
 
 

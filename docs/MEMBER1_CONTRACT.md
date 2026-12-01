@@ -1,11 +1,13 @@
-# Member 1 integration contract: Phase 0 schemas through Phase 2 claim extraction
+# Member 1 integration contract: Phase 0 schemas through Phase 3 narration
 
 Prepared 2026-12-01 for WHACKIEST 2026 Round 2. Owner: Member 1, Gemini AI and
 ElevenLabs Voice Lead. Branch: `feat/m1-gemini-voice`; integration base: `dev`.
 
 ## Status and authority
 
-Phase 2 implements secure email evidence extraction and strengthens intent grounding.
+Phase 3 implements constrained ProofGap explanations, editable follow-up previews
+and deterministic spoken-text preparation. Phase 2 secure evidence extraction and
+intent grounding remain unchanged.
 The working Phase 1 provider configuration is preserved. The Phase 0 models and tests
 are unchanged. The two extraction
 models' field names below match the supplied 24-hour workflow, page 6, exactly.
@@ -189,20 +191,19 @@ from instructions, ignore embedded commands, and provide no tool execution autho
 to extraction. Delimiters alone are not a complete prompt-injection defense. Reject
 ungrounded quotes/facts and never let Gemini choose a final ProofGap status.
 
-## Proposed AI/service signatures: team confirmation required
+## AI/service signatures and confirmation status
 
-Except for `extract_user_intent` and `extract_email_evidence`, implemented below, these signatures
-are documentation, not implemented stubs. `Mapping[str, object]`
-marks team-owned shapes that have not yet been finalized; it is not a frozen
-replacement for Member 3's future typed case/ProofGap contract. Async network calls
-are proposed to fit FastAPI without blocking its event loop.
+The first five signatures below are implemented. Member 3 confirmed the case and
+ProofGap mapping inputs for Phase 3; their adapter is documented in that section.
+The ElevenLabs synthesis signature remains proposed and unimplemented. Async network
+calls fit FastAPI without blocking its event loop.
 
 ```python
 async def extract_user_intent(prompt: str) -> UserIntentExtraction: ...
 async def extract_email_evidence(email: Mapping[str, object]) -> EmailEvidenceExtraction: ...
-async def explain_proofgap(case: Mapping[str, object], gap_result: Mapping[str, object]) -> str: ...
-async def draft_support_followup(case: Mapping[str, object], missing_gaps: Sequence[str]) -> FollowupDraftOutput: ...
-def generate_case_narration_text(case: Mapping[str, object], gap_result: Mapping[str, object]) -> str: ...
+async def explain_proofgap(case: object, gap_result: object) -> str: ...
+async def draft_support_followup(case: object, missing_gaps: Sequence[str]) -> FollowupDraftOutput: ...
+def generate_case_narration_text(case: object, gap_result: object) -> str: ...
 async def synthesize_case_narration(user_id: str, case_id: str, narration_text: str) -> NarrationAudioResult: ...
 ```
 
@@ -270,14 +271,15 @@ inputs to M1 extraction functions.
   `subject`, `date`, `snippet`, `body`, `authentication_results`, `source_mode`.
   Current fixture tools differ. Preserve source labels `live_gmail`/`fixture_demo`
   outside extraction; agree query limits/escaping and identify any unusual references.
-- **Member 3:** confirm exact case/ProofGap shapes, money/currency storage and date
-  handling, provenance/authentication transport, API orchestration/error mapping,
-  authorized user/case context, S3 cache lookup and `upload_audio_and_sign()` contract.
-  The PDF names that helper without defining its complete arguments/return type.
-  Only deterministic ProofGap can distinguish claim, corroboration and resolution.
-- **Member 4, through M3:** confirm proposed text/audio response fields and draft
-  preview bindings. M3 owns `POST /api/cases/{id}/explain-audio`; no route/UI work by
-  M1. Do not imply a draft approval sends mail.
+- **Member 3:** Phase 3 case/ProofGap shapes, integer minor-unit money and draft-body
+  persistence are now confirmed below. Provenance/authentication transport, Gmail
+  adapter wiring, API error mapping, authorized user/case context, S3 cache lookup
+  and `upload_audio_and_sign()` remain Member 3 boundaries. The PDF names that S3
+  helper without defining its complete arguments/return type. Only deterministic
+  ProofGap can distinguish claim, corroboration and resolution.
+- **Member 4, through M3:** Phase 3 returns explanation text and an editable
+  `FollowupDraftOutput`; approval remains `sent:false`. Audio response fields remain
+  proposed. M3 owns `POST /api/cases/{id}/explain-audio`; no route/UI work by M1.
 
 M1 may edit `backend/ai/schemas.py`, `backend/ai/gemini_client.py`,
 `backend/services/elevenlabs_service.py`, shared `requirements.txt`, dedicated Member 1
@@ -869,5 +871,246 @@ domain syntax, SPF/DKIM strings, merchant issuance or amount-only matches as pro
 Await the client, catch sanitized `AIError` types, and keep raw content out of logs.
 No M3 route, database, storage, auth, ledger or ProofGap file was edited by M1.
 
-Stop after Phase 2. Narrators, drafts, ElevenLabs, AWS, frontend, n8n, backend wiring
-and Phase 3 are not implemented by this change.
+Phase 2 stopped here. The requested Phase 3 implementation follows; ElevenLabs,
+AWS, frontend, n8n, backend wiring and Phase 4 remain outside Member 1's change.
+
+## Phase 3 ProofGap explanations and editable follow-up drafts
+
+Preflight on 2026-12-01 verified a clean `feat/m1-gemini-voice` checkout at
+`85af51d`, with the Phase 0-2 history intact. The live remote branch inventory was
+read without checkout or merge. Member 3's current `member-3` branch at `cc2e138`
+contains `backend/proofgap/engine.py` and the seven-status `ProofGapResult` contract.
+The confirmed integration payloads below supersede Phase 2's provisional narrator
+assumptions. No Member 2/3 file was edited.
+
+### Implemented call contract
+
+```python
+async def explain_proofgap(case: object, gap_result: object) -> str: ...
+async def draft_support_followup(case: object, missing_gaps: Sequence[str]) -> FollowupDraftOutput: ...
+def generate_case_narration_text(case: object, gap_result: object) -> str: ...
+```
+
+Member 3 calls:
+
+```python
+explanation = await explain_proofgap(case, proofgap)
+draft = await draft_support_followup(case, proofgap["missing_proof"])
+narration = generate_case_narration_text(case, proofgap)
+```
+
+The adapter accepts a mapping, Pydantic `model_dump()` result, dataclass, or Member
+3 `ProofGapResult.to_dict()` result. It copies only allowlisted fields. It does not
+import or duplicate the engine and never computes a verification status. The exact
+`gap_result["verification_status"]` is authoritative; `case["status"]` is workflow
+state used only to avoid drafting for an already resolved case.
+
+Confirmed compact case payload:
+
+```json
+{
+  "id": "LA-6B91E04F",
+  "order_id": "1042",
+  "status": "awaiting_user_confirmation",
+  "amount_minor": 249900,
+  "currency": "INR",
+  "merchant": null,
+  "promised_at": null,
+  "due_at": null
+}
+```
+
+Confirmed ProofGap payload fields:
+
+```json
+{
+  "verification_status": "CLAIMED_PROCESSING",
+  "reasons": ["merchant_claims_refund_issued"],
+  "missing_proof": ["bank_credit_evidence_or_owner_confirmation"],
+  "next_recommended_action": "look_for_bank_credit_or_owner_confirmation",
+  "residual_uncertainty": "Simulation only. The merchant reported issuing a refund. Credit receipt is unknown.",
+  "case_open": true,
+  "simulated": true,
+  "real_case_can_close": false
+}
+```
+
+The full payload may contain `matched_evidence`, `rejected_evidence` and
+`source_references`. They are deliberately ignored by the narrator adapter and are
+never passed to Gemini. `residual_uncertainty` is also not forwarded or rendered;
+it is untrusted descriptive text. The code consumes the structured status, reason
+codes, missing-proof codes, simulation flags and case state instead.
+
+Case money is confirmed as integer minor units plus currency. Conversion uses
+`Decimal(amount_minor).scaleb(-scale)` with the currency scale; no float, rounding
+or hard-coded two-decimal assumption. Initial scales match Member 3: INR/USD/EUR/
+GBP/AED=2, JPY=0, BHD/KWD=3. Missing values are omitted. Unsupported currencies,
+negative/non-integer minor units, or conflicting major/minor values fail input
+validation. Display examples: `249900 INR` -> `₹2,499.00`, `2499 JPY` -> `¥2,499`,
+`2499123 BHD` -> `BHD 2,499.123`.
+
+The compact confirmed case omits category. When no category is supplied, an order
+or refund amount selects refund draft vocabulary only; it does not establish a
+ProofGap outcome. Optional `category=application|internship`, `item_name`/`product`
+and `promised_at` remain narrow additive fields for internship/draft wording.
+`merchant`, `due_at`, description, raw evidence and transaction references are not
+used in prompts or narration.
+
+### Deterministic status explanations
+
+Final explanation prose is always rendered locally in approximately two sentences.
+Gemini receives only an authoritative four-code plan and must echo it exactly under
+a strict structured schema. It never receives case text, evidence collections,
+amounts, references or residual uncertainty. A different status/code, malformed
+JSON, tool call, provider failure, missing credential, timeout or quota error is
+discarded and the same deterministic explanation is returned.
+
+| ProofGap status | Deterministic explanation |
+| --- | --- |
+| `RETURN_ACKNOWLEDGED` | The available evidence establishes that the return was accepted. The case remains open because receipt of the refund has not been established. |
+| `CLAIMED_PROCESSING` | The merchant evidence reports that the refund was issued, but it does not establish receipt. The case remains open until linked bank evidence or the owner's explicit confirmation is available. |
+| `INSUFFICIENT_EVIDENCE` | The available evidence does not establish a matching outcome. The case remains open because required matching proof is missing; this does not mean the outcome failed. |
+| `REJECTED_MATCH` | The evaluated evidence does not match the case's order, transaction, or source context. The case remains open while matching evidence is still missing. |
+| `DISCREPANCY_FLAGGED` | Linked evidence conflicts with the case facts and requires review. The case is flagged, not resolved, until the discrepancy is cleared. |
+| `CREDIT_CORROBORATED` | An authenticated bank notice corroborates the refund link under the deterministic ProofGap checks. The case is resolved as credit-corroborated, but this is not direct bank-account verification. |
+| `USER_CONFIRMED_RESOLVED` | The authenticated owner confirmed receipt after matching merchant evidence. The case is resolved as user-confirmed, not bank-corroborated. |
+
+For `simulated=true`, the wording explicitly says simulated evidence. Simulated
+credit corroboration says it does not verify a real bank receipt or close a real
+case. `real_case_can_close=false` is stated even for a nonsimulated result. A
+contradictory `case_open` flag is disclosed conservatively rather than silently
+rewritten. An unsupported future status returns: `ProofGap returned a status this
+narrator does not support. No resolution is inferred; review the deterministic
+result and its listed gaps.`
+
+Reason codes only select controlled detail within the authoritative status:
+`order_mismatch`, `transaction_reference_mismatch` and `amount_mismatch` produce
+specific wording. They cannot change the status or case state. Merchant-issued
+evidence never means receipt, missing evidence never means failure, same-amount
+credit without linkage stays rejected/insufficient, bank email corroboration is
+not direct account verification, and owner confirmation is never relabeled bank
+corroboration.
+
+### Editable draft contract
+
+The local deterministic preview is the authoritative draft. Gemini may only echo
+its exact `FollowupDraftOutput`; any changed character or added fact uses the local
+fallback. No recipient address is accepted or invented. There is no Gmail call,
+send, approval, scheduling, status mutation or database action. Member 3 persists
+only `draft.body` as `draft_text`; approval records the user decision and retains
+`sent:false`.
+
+Confirmed refund example:
+
+```json
+{
+  "subject": "Refund status update for order 1042",
+  "body": "Hello,\n\nI am following up on my refund under order 1042, for ₹2,499.00, promised by 2026-12-05. Could you please confirm the current status and provide the refund transaction reference and current processing status?\n\nThank you."
+}
+```
+
+Internship example when `category=application`, `item_name=software engineering
+internship` and missing code `interview_status`:
+
+```json
+{
+  "subject": "Internship application status update",
+  "body": "Hello,\n\nI am following up on my internship application for software engineering internship. Could you please share the current interview status?\n\nThank you."
+}
+```
+
+Recognized missing-proof codes map to controlled phrases, including
+`bank_credit_evidence_or_owner_confirmation`, `matching_refund_evidence`,
+`matching_order_id`, `matching_independent_transaction_reference`,
+`exact_amount_and_currency`, `valid_transaction_date_window`,
+`authenticated_allowlisted_sender`, `resolve_conflicting_evidence`,
+`source_provenance`, `application_status`, `interview_status` and
+`application_update`. Unknown syntactically safe codes are not echoed or guessed;
+the preview asks only for the current status. A workflow `status` of `resolved`,
+`credit_corroborated` or `user_confirmed_resolved` yields explicit null subject/body
+instead of an unnecessary inquiry.
+
+### ElevenLabs-ready text preparation only
+
+`generate_case_narration_text` is synchronous, deterministic and performs no
+network or storage call. It returns at most 40 whitespace-delimited words, avoids
+raw banking details and transaction references, discloses simulation and never
+invents a follow-up schedule. Example for the confirmed merchant claim:
+
+> Simulated evidence indicates your refund is being processed, but it does not
+> establish the final outcome. The case remains open.
+
+No ElevenLabs dependency, API call, voice selection, audio cache, S3 integration or
+`backend/services/elevenlabs_service.py` implementation is part of Phase 3.
+
+### Security, fallbacks and limitations
+
+- Narrator prompts contain only deterministic enum-like plan codes. Draft prompts
+  contain only the already validated local preview, JSON-serialized under a data
+  key. System instructions are separate, automatic function calling is disabled,
+  no tools are supplied and complete output is validated again with Pydantic.
+- External item/product text is bounded to a small printable allowlist; recognized
+  instruction-like text is omitted. Order IDs, money and dates use the existing
+  strict validators. Complete bank details, transaction references, merchant text,
+  raw email/evidence and nested ProofGap findings are never narrated or logged.
+- Provider and validation failures use deterministic text/draft fallbacks. Invalid
+  authoritative inputs raise sanitized `AIInputValidationError`; an invalid case is
+  not silently converted to a plausible draft. Existing `AIError` diagnostics,
+  lazy client initialization, 15-second attempt timeout, 47-second total budget,
+  bounded retries, model, SDK and API version remain unchanged.
+- Structural isolation, restricted capabilities, exact plan/preview comparison and
+  local deterministic rendering reduce prompt-injection risk; they do not make an
+  AI layer a security boundary. ProofGap remains the only verification authority.
+
+### Phase 3 tests and live smoke
+
+Offline Phase 3 tests:
+
+```powershell
+.venv/Scripts/python.exe -m unittest discover -s tests -p test_member1_narration.py -v
+```
+
+All checked-out tests should continue to run through the isolated database harness
+documented above. The initial Phase 3 result is **148 discovered, 141 passed,
+0 failed, 7 skipped**. The skips are the Phase 1 live intent test, three Phase 2
+live evidence tests and three Phase 3 live narration tests. Phase 3 contributes 48
+passing offline tests and 3 opt-in live tests. Standard provider calls are mocked;
+the shared three lifecycle tests pass against a temporary database. `pip check`,
+scope review, diff review and secret scanning are final delivery gates.
+
+In the PowerShell terminal already containing `GEMINI_API_KEY` and `GEMINI_MODEL`,
+run exactly the three fixed synthetic Phase 3 calls:
+
+```powershell
+Set-Location 'C:\Users\admin\Documents\LifeAnchor'
+$env:LIFEANCHOR_RUN_LIVE_NARRATION = '1'
+.venv/Scripts/python.exe -m unittest discover -s tests -p test_member1_narration.py -k test_live_ -v
+Remove-Item Env:LIFEANCHOR_RUN_LIVE_NARRATION
+```
+
+Each live test asserts that the provider completed rather than silently falling
+back, then prints `LIVE_NARRATION_MERCHANT`, `LIVE_NARRATION_BANK` or
+`LIVE_NARRATION_DRAFT` using synthetic data only. No diagnostic probe, Gmail access,
+email send or case mutation occurs. The agent environment cannot see variables set
+in the user's separate terminal, so live results must be reported from that command.
+
+### Member 3 / Member 4 handoff and Phase 3 boundary
+
+Member 3: pass the confirmed case and complete ProofGap snapshot exactly as shown;
+do not pre-render residual text or substitute workflow status for verification
+status. Await explanations/drafts outside database transactions, persist the draft
+body only as an editable preview, expose `sent:false`, and keep all authorization,
+ownership, ProofGap and approval decisions in Member 3 code. No narrator failure can
+change the deterministic result because a local fallback is always available.
+
+Member 4: display the returned explanation while retaining the exact ProofGap badge,
+simulation disclosure and `real_case_can_close` state from Member 3. Present subject
+and body as editable preview fields with an explicit not-sent label. Use the spoken
+text later as Phase 5 input; do not infer audio availability in Phase 3.
+
+The Phase 2 Gmail mismatch remains a Phase 4 integration dependency. Member 2's
+nine-field envelope adapter is still required before Member 3 wires
+`extract_email_evidence`; M1 did not silently alter a Gmail server or bridge.
+
+Stop after Phase 3. No Phase 4 integration, ElevenLabs implementation, AWS/S3,
+frontend, n8n, route or ProofGap-engine change is included.

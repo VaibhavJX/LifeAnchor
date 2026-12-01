@@ -29,7 +29,7 @@ Open the [local app](http://127.0.0.1:8000) and register. Use the order #1042 ex
 ## Tests and operation
 
 - Run `./scripts/run_database_tests.sh` with a separate PostgreSQL `TEST_DATABASE_URL` ending in `_test`. The script checks the connected database before applying migrations.
-- Import [the n8n workflow](deploy/n8n/followup-workflow.json) for scheduled checks. Configure the backend URL and a Header Auth credential in n8n.
+- Import [the n8n workflow](deploy/n8n/followup-workflow.json) for scheduled checks. Follow the [n8n Cloud setup guide](docs/n8n-setup.md) to attach the Header Auth credential, publish the workflow, and verify a real scheduled run. The workflow export contains no secret values.
 - Use the [judge demo and deployment guide](docs/demo-and-deployment.md) for the complete walk-through, browser test, environment, and staging checks.
 - Read the [architecture](docs/final-architecture.md), [branch recovery and security report](docs/recovery-and-security.md), and [integration verification](docs/integration-verification.md) for the implementation and remaining cloud checks.
 

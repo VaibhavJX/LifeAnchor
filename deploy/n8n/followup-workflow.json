@@ -1,13 +1,20 @@
 {
-  "name": "LifeAnchor scheduled follow-up",
+  "name": "LifeAnchor — Scheduled Follow-ups",
   "active": false,
   "nodes": [
     {
       "parameters": {
-        "rule": {"interval": [{"field": "minutes", "minutesInterval": 5}]}
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 15
+            }
+          ]
+        }
       },
       "id": "89aa44ae-763f-4ae5-bb78-f10e5ef72289",
-      "name": "Every five minutes",
+      "name": "Every 15 minutes",
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1.3,
       "position": [0, 0]
@@ -15,7 +22,7 @@
     {
       "parameters": {},
       "id": "5aa0ca25-8bea-469d-9bac-2d125a8333ce",
-      "name": "Test one run",
+      "name": "Manual connectivity test",
       "type": "n8n-nodes-base.manualTrigger",
       "typeVersion": 1,
       "position": [0, 200]
@@ -23,13 +30,20 @@
     {
       "parameters": {
         "method": "POST",
-        "url": "https://lifeanchor-backend.example/api/internal/followups/run",
+        "url": "https://lifeanchor-app-hp7m.onrender.com/api/internal/followups/run",
         "authentication": "genericCredentialType",
         "genericAuthType": "httpHeaderAuth",
         "sendBody": true,
         "specifyBody": "json",
         "jsonBody": "={{ JSON.stringify({ request_id: 'n8n-' + $execution.id, limit: 5 }) }}",
-        "options": {"timeout": 150000}
+        "options": {
+          "timeout": 150000,
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
       },
       "id": "c48f9177-9806-40d2-8dbb-5e8607c2f159",
       "name": "Run due follow-ups",
@@ -43,13 +57,84 @@
     {
       "parameters": {
         "conditions": {
-          "options": {"caseSensitive": true, "leftValue": "", "typeValidation": "strict", "version": 2},
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
           "conditions": [
             {
               "id": "4c1b99fa-8f17-45eb-86c3-b42efe19feb9",
-              "leftValue": "={{ !Array.isArray($json.jobs) || $json.jobs.some(job => ['failed', 'expired'].includes(job.status)) }}",
+              "leftValue": "={{ $json.statusCode < 500 }}",
               "rightValue": "",
-              "operator": {"type": "boolean", "operation": "true", "singleValue": true}
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "8ac02e9c-99e0-4f08-9998-62e38f5ebf7c",
+      "name": "Check HTTP response",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [530, 100]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "d37b8d5c-b7f2-4487-b090-babc2d27a1c0",
+              "leftValue": "={{ typeof $json.processed === 'number' && typeof $json.failed === 'number' && Array.isArray($json.jobs) && $json.jobs.every(job => typeof job.job_id === 'string' && ['succeeded', 'retry', 'failed', 'expired', 'leased', 'cancelled'].includes(job.status)) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "88e85baf-257a-42d7-90f0-a7d8f7630b74",
+      "name": "Validate scheduler response",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [790, 200]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "0dd71d46-78ac-4088-9074-f622860fd548",
+              "leftValue": "={{ $json.failed === 0 && !$json.jobs.some(job => ['failed', 'expired'].includes(job.status)) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
             }
           ],
           "combinator": "and"
@@ -57,25 +142,73 @@
         "options": {}
       },
       "id": "a1da23a4-3e19-4fd3-b571-510be61acad1",
-      "name": "Check for terminal failures",
+      "name": "Check job outcomes",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.2,
-      "position": [540, 100]
+      "position": [1050, 200]
     },
     {
-      "parameters": {"errorMessage": "LifeAnchor returned a terminal job failure or an invalid response. See the sanitized run result in this execution."},
+      "parameters": {
+        "errorMessage": "LifeAnchor reported a failed or expired follow-up. Review the sanitized job status and backend retry time."
+      },
       "id": "c4292715-910b-4f86-9524-90a58c79ab1a",
-      "name": "Report scheduler failure",
+      "name": "Report job failure",
       "type": "n8n-nodes-base.stopAndError",
       "typeVersion": 1,
-      "position": [820, 0]
+      "position": [1320, 300]
+    },
+    {
+      "parameters": {
+        "errorMessage": "LifeAnchor returned an invalid scheduler response."
+      },
+      "id": "7b44d173-35cb-4f65-bff9-21f9ae8593ac",
+      "name": "Report invalid response",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [1050, 500]
+    },
+    {
+      "parameters": {
+        "errorMessage": "LifeAnchor returned a temporary server error after bounded HTTP retries."
+      },
+      "id": "bc219a09-1cae-40dd-9ceb-5e5ea695f1cf",
+      "name": "Report server error",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [790, 0]
     }
   ],
   "connections": {
-    "Every five minutes": {"main": [[{"node": "Run due follow-ups", "type": "main", "index": 0}]]},
-    "Test one run": {"main": [[{"node": "Run due follow-ups", "type": "main", "index": 0}]]},
-    "Run due follow-ups": {"main": [[{"node": "Check for terminal failures", "type": "main", "index": 0}]]},
-    "Check for terminal failures": {"main": [[{"node": "Report scheduler failure", "type": "main", "index": 0}], []]}
+    "Every 15 minutes": {
+      "main": [[{"node": "Run due follow-ups", "type": "main", "index": 0}]]
+    },
+    "Manual connectivity test": {
+      "main": [[{"node": "Run due follow-ups", "type": "main", "index": 0}]]
+    },
+    "Run due follow-ups": {
+      "main": [[{"node": "Check HTTP response", "type": "main", "index": 0}]]
+    },
+    "Check HTTP response": {
+      "main": [
+        [{"node": "Validate scheduler response", "type": "main", "index": 0}],
+        [{"node": "Report server error", "type": "main", "index": 0}]
+      ]
+    },
+    "Validate scheduler response": {
+      "main": [
+        [{"node": "Check job outcomes", "type": "main", "index": 0}],
+        [{"node": "Report invalid response", "type": "main", "index": 0}]
+      ]
+    },
+    "Check job outcomes": {
+      "main": [
+        [],
+        [{"node": "Report job failure", "type": "main", "index": 0}]
+      ]
+    }
   },
-  "settings": {"executionOrder": "v1", "timezone": "UTC"}
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata"
+  }
 }

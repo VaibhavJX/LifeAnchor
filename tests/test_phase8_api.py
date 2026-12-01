@@ -3,6 +3,7 @@
 import json
 import os
 import unittest
+from hashlib import sha256
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 from uuid import UUID, uuid4
@@ -80,6 +81,28 @@ class StorageAudioApiTests(unittest.TestCase):
                 self.assertEqual(invalid.status_code, 422)
                 self.assertNotIn("secret marker", invalid.text)
             speech.assert_not_called()
+        self.assertEqual(self.s3.calls, [])
+
+    def test_snapshot_download_uses_saved_evidence_without_s3(self):
+        self.s3.calls.clear()
+        with patch.dict(os.environ, {"S3_BUCKET": ""}):
+            path = self.create() + "/provenance"
+            response = self.client.post(path, headers=self.auth, json={})
+            self.assertEqual(response.status_code, 200, response.text)
+            document = response.json()
+            serialized = document["snapshot_json"]
+            self.assertEqual(document["sha256"], sha256(serialized.encode("utf-8")).hexdigest())
+            snapshot = json.loads(serialized)
+            self.assertEqual(snapshot["source_mode"], "fixture_demo")
+            self.assertTrue(snapshot["simulated"])
+            self.assertTrue(snapshot["evidence"])
+            self.assertEqual(snapshot["decisions"][0]["decision"], "RETURN_ACKNOWLEDGED")
+            self.assertNotIn("raw_body", serialized)
+            self.assertEqual(response.headers["cache-control"], "no-store")
+            denied = self.client.post(path, headers=bearer(self.new_owner()), json={})
+            self.assertEqual(denied.status_code, 403)
+            empty = self.create(manual=True) + "/provenance"
+            self.assertEqual(self.client.post(empty, headers=self.auth, json={}).status_code, 404)
         self.assertEqual(self.s3.calls, [])
 
     def test_voice_reuses_cache_only_within_same_case_and_voice(self):

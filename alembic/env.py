@@ -1,6 +1,7 @@
 from logging.config import fileConfig
 
 from alembic import context
+from sqlalchemy import text
 from backend.db import Base, _database_url, get_engine
 
 # this is the Alembic Config object, which provides
@@ -65,6 +66,8 @@ def run_migrations_online() -> None:
         )
 
         with context.begin_transaction():
+            # Application instances can overlap during a Render deploy.
+            connection.execute(text("SELECT pg_advisory_xact_lock(58441389274601)"))
             context.run_migrations()
 
 

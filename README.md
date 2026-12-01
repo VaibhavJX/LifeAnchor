@@ -33,4 +33,6 @@ Open the [local app](http://127.0.0.1:8000) and register. Use the order #1042 ex
 - Use the [judge demo and deployment guide](docs/demo-and-deployment.md) for the complete walk-through, browser test, environment, and staging checks.
 - Read the [architecture](docs/final-architecture.md), [branch recovery and security report](docs/recovery-and-security.md), and [integration verification](docs/integration-verification.md) for the implementation and remaining cloud checks.
 
-The existing public Render site serves a separate legacy deployment. Stage the integrated branch on an approved deployment with PostgreSQL before using real service credentials. [Existing hosted health endpoint](https://lifeanchor-hackathon.onrender.com/api/health)
+## Deploy on Render
+
+Apply [`render.yaml`](render.yaml) from `integration/lifeanchor-final` in Render. It provisions a web service and a same-region private Render Postgres database, generates separate authentication keys, and runs the database migrations at startup. The site starts in synthetic demo mode. Provenance can be downloaded directly from the saved case, and narration has a text fallback. See the [Render deployment and demo guide](docs/demo-and-deployment.md#render-deployment-and-migrations).

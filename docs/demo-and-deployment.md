@@ -10,7 +10,7 @@ Use a local app with `GMAIL_MODE=demo`, an isolated PostgreSQL database, and the
 4. Prepare a draft, edit it, and approve it. Show **Approved · Unsent**. You can also reject a separate draft.
 5. In **Follow-ups**, choose **Include matching synthetic bank credit**. Leave the time blank and select **Schedule follow-up**. Show the **queued** job. A published n8n trigger runs due checks. Refresh the case after it runs.
 6. Show **Credit corroborated** with **Simulated evidence**. The independent merchant reference `REF-1042`, matching bank reference, exact amount and currency, and valid transaction date support only this fixture outcome.
-7. Select **Explain my case**. The player appears when approved ElevenLabs and S3 are available. Otherwise show the text explanation and its simulation disclosure. **Get provenance link** uses the owner-authorized private archive when S3 is configured.
+7. Select **Explain my case** to see the explanation and its simulation disclosure. Select **Download provenance** to export a private evidence snapshot. When no archive is configured, the app generates the JSON directly from the saved case.
 8. Open **Integration health** and **MCP activity**. The statuses distinguish observed service activity, demo mode, and pending configuration. The dashboard shows the new status using saved case data.
 9. To show explicit confirmation, create a separate synthetic case, run a manual check and choose **Confirm I received it** after matching merchant evidence. Its outcome is **User-confirmed receipt**.
 
@@ -33,13 +33,13 @@ The default n8n interval is five minutes. For a local demonstration, reduce it t
 | Storage and speech | `AWS_REGION`, `S3_BUCKET`, `S3_EXPECTED_BUCKET_OWNER`, a scoped IAM runtime role or approved credentials, and optionally `S3_PRESIGN_TTL_SECONDS`. Speech uses `ELEVENLABS_API_KEY`, `ELEVENLABS_VOICE_ID` and optional `ELEVENLABS_MODEL_ID`. |
 | Test database and reset | `TEST_DATABASE_URL` points to an isolated database ending in `_test`. The standalone reset reads `LIFEANCHOR_DEMO_DATABASE_URL` only, with `APP_ENV=demo` and `GMAIL_MODE=demo`. See the [dedicated database marker](member-3-phase-9-release.md#reset-a-local-synthetic-demo). |
 
-## Render staging and migrations
+## Render deployment and migrations
 
-1. Use an approved staging web service connected to `integration/lifeanchor-final`. The checkout pins Python 3.14.7. Build with `python -m pip install -r requirements.txt`. Start with `uvicorn backend.main:app --host 0.0.0.0 --port "$PORT"`. Configure `/api/health` as the health check. Frontend assets are served by the same app. [Render FastAPI deployment](https://render.com/docs/deploy-fastapi) · [Python version settings](https://render.com/docs/python-version)
-2. Use [the RDS network and role guide](member-3-rds-setup.md) to verify private routing or narrowly scoped ingress and the RDS CA. Set `DATABASE_URL` through the Render secret store, with `sslmode=verify-full` and `sslrootcert` for AWS RDS. Apply schema changes from an authorized connection using `python -m alembic upgrade head` with the migration role. The runtime role needs the existing tables and migration-version read access. Readiness requires revision `932cfae0f419`.
-3. Keep the S3 bucket private and use the [scoped policy and storage checks](member-3-phase-8-storage-audio.md#manual-aws-and-elevenlabs-setup). Verify an unsigned read is denied and a signed request expires. Install independent backend secrets and configure a rate limit for registration and login at the ingress before public use.
-4. Repeat the local sign-off with the staging URL and an authorized synthetic mailbox. Verify persisted history after a controlled restart. Publish the n8n workflow only after the integration branch has a healthy staging endpoint.
-5. Promote only after the [verification report](integration-verification.md) reflects the actual staging results.
+1. Apply the [Render Blueprint](../render.yaml) from `integration/lifeanchor-final`. It uses Render Postgres on the same private network as the web service, with no external database access. Render generates the two independent authentication keys and supplies the internal database URL. Production connections require TLS. [Render Blueprint reference](https://render.com/docs/blueprint-spec) · [Render Postgres connections](https://render.com/docs/postgresql-creating-connecting#ssl-modes-for-internal-connections)
+2. The application pins Python 3.14.7. Render builds with `python -m pip install -r requirements.txt` and runs `bash scripts/start_render.sh`. The startup script applies Alembic migrations under a PostgreSQL advisory lock and then serves the app on `$PORT`. Readiness at `/api/health` requires revision `932cfae0f419`. [Render FastAPI deployment](https://render.com/docs/deploy-fastapi)
+3. The free web service can take about a minute to wake after inactivity. The free database expires 30 days after creation. Use synthetic data on these instances. [Render free-tier limits](https://render.com/docs/free)
+4. On the hosted site, run the demo flow and download provenance from the case. The backend reconstructs minimized JSON from PostgreSQL when private object storage is absent. Voice shows the saved explanation in text when generated audio is unavailable.
+5. Publish the optional n8n workflow only after the hosted endpoint is healthy. Verify a scheduled execution with the Header Auth credential configured in n8n. Use a rate limit for registration and login before a wider rollout.
 
 ## Repeat the browser checks locally
 

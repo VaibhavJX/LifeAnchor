@@ -60,6 +60,8 @@ def _database_url(database_url: str | None = None) -> str:
         raise RuntimeError("DATABASE_URL is required; no local database fallback is configured")
 
     parsed = make_url(value)
+    if parsed.drivername in {"postgres", "postgresql"}:
+        parsed = parsed.set(drivername="postgresql+psycopg")
     if parsed.get_backend_name() != "postgresql":
         raise RuntimeError("LifeAnchor persistence requires PostgreSQL; SQLite fallback is disabled")
 
@@ -69,10 +71,13 @@ def _database_url(database_url: str | None = None) -> str:
     is_rds = is_rds_host(parsed.host)
     if is_rds and (sslmode != "verify-full" or not query.get("sslrootcert")):
         raise RuntimeError("RDS connections require sslmode=verify-full and sslrootcert in DATABASE_URL")
-    if environment in {"production", "prod"} and sslmode not in {"verify-full", "verify-ca", "require"}:
-        raise RuntimeError("Production PostgreSQL connections must enable TLS with DATABASE_URL sslmode")
+    if environment in {"production", "prod"}:
+        if "sslmode" not in query:
+            parsed = parsed.update_query_dict({"sslmode": "require"})
+        elif sslmode not in {"verify-full", "verify-ca", "require"}:
+            raise RuntimeError("Production PostgreSQL connections must enable TLS with DATABASE_URL sslmode")
 
-    return value
+    return parsed.render_as_string(hide_password=False)
 
 
 def is_rds_host(host: str | None) -> bool:

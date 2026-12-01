@@ -6,6 +6,7 @@ import os
 import re
 from contextlib import asynccontextmanager
 from datetime import timezone
+from hashlib import sha256
 from pathlib import Path
 from subprocess import SubprocessError, TimeoutExpired
 from time import monotonic
@@ -48,7 +49,7 @@ from .gmail_contract import adapt_gmail_result_for_gemini, to_gemini_email_envel
 from .mcp_bridge import ToolError, call_mcp
 from .mcp_servers.gmail_live import has_live_gmail_config
 from .proofgap.engine import MoneyFormatError, normalize_money
-from .services.aws_storage import CaseStorage, StorageError
+from .services.aws_storage import CaseStorage, StorageError, evidence_snapshot_json
 from .services.elevenlabs_service import SpeechError, VoiceSettings, synthesize_narration
 from .workflow_fixtures import fixture_evidence, fixture_explanation, fixture_intent, prompt_money
 
@@ -371,6 +372,11 @@ async def get_case(case_id: str, user_id: CurrentUser):
 @app.post("/api/cases/{case_id}/provenance")
 def case_provenance(case_id: str, user_id: CurrentUser, _item: StrictRequest | None = None):
     case = _mcp("lifeledger", "get_case", user_id, {"case_id": case_id})["case"]
+    if not os.getenv("S3_BUCKET", "").strip():
+        snapshot = evidence_snapshot_json(case)
+        if snapshot is None:
+            raise ApiError(404, "provenance_missing", "This case has no evidence or verification snapshot.")
+        return {"snapshot_json": snapshot, "sha256": sha256(snapshot.encode("utf-8")).hexdigest()}
     try:
         storage = CaseStorage.open(user_id, case["id"])
         digest = storage.archive_evidence_snapshot(case)

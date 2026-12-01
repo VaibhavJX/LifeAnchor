@@ -4,11 +4,31 @@ import database_test_support  # noqa: F401 - sets and validates TEST_DATABASE_UR
 import unittest
 import uuid
 from datetime import datetime, timezone
+from unittest.mock import patch
 
 from sqlalchemy import delete, select, text
+from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
 
-from backend.db import Base, Case, EvidenceItem, User, get_engine, get_session_factory, health_check, transaction
+from backend.db import Base, Case, EvidenceItem, User, _database_url, get_engine, get_session_factory, health_check, transaction
+
+
+class HostedDatabaseUrlTests(unittest.TestCase):
+    @patch.dict("os.environ", {"APP_ENV": "production"})
+    def test_managed_postgres_url_uses_psycopg_and_requires_tls(self):
+        for scheme in ("postgres", "postgresql"):
+            with self.subTest(scheme=scheme):
+                url = make_url(_database_url(f"{scheme}://demo:p%40ss@db.example/lifeanchor"))
+                self.assertEqual(url.drivername, "postgresql+psycopg")
+                self.assertEqual(url.password, "p@ss")
+                self.assertEqual(url.query["sslmode"], "require")
+
+    @patch.dict("os.environ", {"APP_ENV": "production"})
+    def test_insecure_production_and_unverified_rds_urls_are_rejected(self):
+        with self.assertRaises(RuntimeError):
+            _database_url("postgresql://db.example/lifeanchor?sslmode=disable")
+        with self.assertRaises(RuntimeError):
+            _database_url("postgresql://db.region.rds.amazonaws.com/lifeanchor")
 
 
 class PostgreSQLDatabaseTests(unittest.TestCase):

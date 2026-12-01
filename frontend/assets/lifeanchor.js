@@ -429,7 +429,7 @@ function caseView(detail, jobs) {
     ${proofPanel(detail)}
     <section class="panel panel-spaced"><div class="split"><h2>Collected evidence</h2><span class="small muted">${item.evidence.length} sources</span></div>
       ${item.evidence.length ? item.evidence.map(row => evidenceCard(detail, row)).join('') : '<p class="muted small">No matching sources have been recorded.</p>'}
-      ${item.evidence.length ? '<div class="actions"><button class="button quiet" data-action="provenance">Get provenance link</button><div id="provenance-link" class="small" role="status"></div></div>' : ''}
+      ${item.evidence.length ? '<div class="actions"><button class="button quiet" data-action="provenance">Download provenance</button><div id="provenance-link" class="small" role="status"></div></div>' : ''}
     </section>
     <section class="panel panel-spaced"><h2>Timeline</h2>${timeline(detail.timeline || [])}</section>
     </div><div class="panel-spaced">
@@ -487,8 +487,7 @@ function integrations(data) {
 function serviceCard(key, title, description, data) {
   const [text, color] = serviceState[data.services[key]] || serviceState.pending;
   const name = key === "database" && data.database_target === "aws_rds" ? "AWS RDS PostgreSQL" : title;
-  const db = key === "database" && data.database_target === "postgresql" ? " AWS RDS is unverified for this connection." : "";
-  return `<article class="panel"><h2>${name}</h2><span class="pill ${color}">${text}</span><p class="small muted">${description}${db}</p></article>`;
+  return `<article class="panel"><h2>${name}</h2><span class="pill ${color}">${text}</span><p class="small muted">${description}</p></article>`;
 }
 
 function settings(data) {
@@ -589,9 +588,19 @@ async function playExplanation(url) {
 async function showProvenance(url) {
   const target = $("#provenance-link");
   const data = await api(url + "/provenance", { method: "POST", body: {} });
+  if (!target?.isConnected) return;
+  if (typeof data.snapshot_json === "string") {
+    const objectUrl = URL.createObjectURL(new Blob([data.snapshot_json], { type: "application/json" }));
+    const download = document.createElement("a");
+    download.href = objectUrl;
+    download.download = url.split("/").at(-1) + "-provenance.json";
+    download.click();
+    setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+    target.textContent = "JSON snapshot prepared.";
+    return;
+  }
   const link = safeDownload(data.provenance_url);
   if (!link) throw new Error("A secure provenance link is unavailable.");
-  if (!target?.isConnected) return;
   const anchor = document.createElement("a");
   anchor.href = link;
   anchor.rel = "noopener noreferrer";

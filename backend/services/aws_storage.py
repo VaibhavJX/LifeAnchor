@@ -87,6 +87,14 @@ def _snapshot(case):
             "evidence": evidence, "decisions": decisions}
 
 
+def evidence_snapshot_json(case):
+    """Serialize the same minimized snapshot for download or private archival."""
+    snapshot = _snapshot(case)
+    if snapshot is None:
+        return None
+    return json.dumps(snapshot, sort_keys=True, separators=(",", ":"))
+
+
 @lru_cache(maxsize=4)
 def _s3_client(region):
     return boto3.session.Session().client(
@@ -192,10 +200,10 @@ class CaseStorage:
         """Archive an allowlisted persisted snapshot, returning its SHA-256 hex digest."""
         if case.get("id") != self._case_id:
             raise StorageError("invalid_case_scope")
-        snapshot = _snapshot(case)
+        snapshot = evidence_snapshot_json(case)
         if snapshot is None:
             return None
-        body = json.dumps(snapshot, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        body = snapshot.encode("utf-8")
         digest = sha256(body)
         checksum = base64.b64encode(digest.digest()).decode("ascii")
         key = self._key("evidence", digest.hexdigest(), "json")

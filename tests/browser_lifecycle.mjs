@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { mkdir } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -82,6 +82,14 @@ try {
   await desktop.locator("summary").filter({hasText: "mail-credit-unrelated"}).click();
   await text(desktop, "The message names a different order.").waitFor();
   assert.equal(await text(desktop, "Credit corroborated").count(), 0);
+  const [exported] = await Promise.all([
+    desktop.waitForEvent("download"),
+    button(desktop, "Download provenance").click(),
+  ]);
+  const snapshot = JSON.parse(await readFile(await exported.path(), "utf8"));
+  assert.equal(snapshot.source_mode, "fixture_demo");
+  assert.equal(snapshot.simulated, true);
+  assert(snapshot.decisions.some((item) => item.decision === "CLAIMED_PROCESSING"));
   await button(desktop, "Prepare draft").click();
   await desktop.getByLabel("Edit follow-up draft").fill("Please confirm the refund date and reference for order #1042.");
   await button(desktop, "Approve draft").click();

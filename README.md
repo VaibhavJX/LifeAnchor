@@ -19,9 +19,9 @@ LifeAnchor is being developed into a responsive web application for tracking ref
 - An MCP JSON-RPC client connects the backend to LifeLedger and a **fixture-based Gmail demo MCP server**.
 - A refund demo tests correct, missing, and mismatched notifications.
 - The UI displays cases, timelines, proposed actions and tool traces.
-- Local SQLite stores cases for development. It is **not durable on the current Render free-service setup**.
+- LifeLedger stores cases, evidence, approvals, and tool logs in PostgreSQL through `DATABASE_URL`. The schema also includes storage for follow-up jobs.
 
-**Not implemented yet:** Gemini/other LLM, live Gmail OAuth, real bank-email checks, autonomous n8n follow-ups, persistent PostgreSQL, and production authentication. Demo emails are simulated; approving a draft does **not** send it.
+**Planned:** Gemini/other LLM, live Gmail OAuth, bank-credit checks, n8n follow-ups, and production authentication. Demo emails are simulated, and draft approval only records the decision.
 
 ## Repository structure
 
@@ -29,18 +29,20 @@ LifeAnchor is being developed into a responsive web application for tracking ref
 frontend/
   index.html                     Web dashboard served by FastAPI
 backend/
-  main.py                        FastAPI routes
+  main.py                        FastAPI routes and database health check
+  db.py                          PostgreSQL models, connections and transactions
   mcp_bridge.py                  MCP JSON-RPC client
   mcp_servers/
     lifeledger.py                Persistent case and evidence MCP tools
     gmail_demo.py                Synthetic email fixtures (temporary)
-tests/
-  test_flow.py                   Existing lifecycle checks
+alembic/versions/                PostgreSQL schema migrations
+tests/                           PostgreSQL and lifecycle checks
 data/
   .gitkeep                       Local development data directory
 run.py                            Local app launcher
 requirements.txt                  Python dependencies
 .gitignore                        Local data and secret exclusions
+.env.example                      Local defaults and RDS configuration example
 ```
 
 ## Run locally
@@ -48,27 +50,29 @@ requirements.txt                  Python dependencies
 Requires Python 3.10+.
 
 ```bash
-git clone https://github.com/VaibhavJX/LifeAnchor.git
+git clone --branch member-3 https://github.com/VaibhavJX/LifeAnchor.git
 cd LifeAnchor
-python -m venv .venv
-# Linux/macOS: source .venv/bin/activate
-# Windows: .venv\Scripts\activate
+python3 -m venv .venv
+source .venv/bin/activate
 pip install -r requirements.txt
+cp .env.example .env
+./scripts/setup_local_postgres.sh
+alembic upgrade head
 python run.py
 ```
 
-Open **http://127.0.0.1:8000**.
+The setup script uses PostgreSQL 16 installed through Homebrew. On other platforms, start a local PostgreSQL server, create separate development and test databases, and point `DATABASE_URL` and `TEST_DATABASE_URL` at them. The test database name must end in `_test`. Open **http://127.0.0.1:8000** to use the app.
 
 Run existing automated checks with:
 
 ```bash
-python -m unittest discover -s tests -v
+./scripts/run_database_tests.sh
 ```
 
 ## Round 2 implementation order
 
 1. **Security first:** protect routes, isolate users, store secrets outside Git and restrict external integrations to a dedicated test account.
-2. **Persistent data:** move LifeLedger records from ephemeral Render SQLite to PostgreSQL.
+2. **Persistent data:** deploy the LifeLedger PostgreSQL schema and verify durability on the target database.
 3. **Real LLM:** use structured extraction to identify responsibility, amount, reference and due date, with validation in code.
 4. **Gmail:** authorize a dedicated synthetic test mailbox through OAuth and expose read/search capabilities through MCP.
 5. **ProofGap:** match merchant messages against bank-notification emails, track uncertainty, and distinguish merchant-issued from user-confirmed or independently corroborated receipt.
@@ -84,6 +88,8 @@ Render is already connected to `main` and automatically deploys new commits.
 - URL: https://lifeanchor-hackathon.onrender.com
 - Build command: `pip install -r requirements.txt`
 - Start command: `uvicorn backend.main:app --host 0.0.0.0 --port ${PORT:-10000}`
+
+For this branch, set `DATABASE_URL` and apply `alembic upgrade head` before startup. The [Member 3 RDS guide](docs/member-3-rds-setup.md) covers the network, database roles, and certificate verification. The [Phase 1 audit and contracts](docs/member-3-phase-1.md) describe the remaining integration work.
 
 **Security warning:** The current public prototype endpoints are unauthenticated and may expose or modify shared demonstration cases. Do not connect a personal Gmail account, private financial emails or real customer data to this deployment until access control, OAuth state handling and user isolation are implemented.
 

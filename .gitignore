@@ -10,6 +10,7 @@ venv/
 !/data/.gitkeep
 *.sqlite3
 *.db
+/work/pgdata/
 
 # Secrets
 .env

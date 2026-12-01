@@ -2,9 +2,10 @@
 from datetime import datetime
 from pathlib import Path
 from fastapi import FastAPI,HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse,JSONResponse
 from pydantic import BaseModel,Field
 from .mcp_bridge import call_mcp
+from .db import health_check
 ROOT=Path(__file__).resolve().parents[1]
 app=FastAPI(title="LifeAnchor — MCP Follow-through Prototype",version="0.1")
 TRACE=[]
@@ -37,7 +38,10 @@ class Review(BaseModel):
 def state():
     return {**mcp("lifeledger","get_cases"),"trace":TRACE,"gmail_mode":"fixture","mcp_mode":"JSON-RPC over stdio"}
 @app.get("/api/health")
-def health():return {"ok":True,"gmail_simulated":True}
+def health():
+    database=health_check()
+    payload={"ok":database["ok"],"database":database,"gmail_simulated":True}
+    return payload if database["ok"] else JSONResponse(status_code=503,content=payload)
 @app.post("/api/demo/discover")
 def discover():
     found=mcp("gmail_demo","search_return_email",{"query":"order 1042"})

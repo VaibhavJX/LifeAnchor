@@ -17,8 +17,12 @@ def call_mcp(server, name, args=None):
         {"jsonrpc":"2.0","id":2,"method":"tools/call",
          "params":{"name":name,"arguments":args or {}}}
     ]
+    # The MCP server inherits DATABASE_URL. Never replace production storage
+    # with a process-local SQLite file.
     env=dict(os.environ)
-    env["LIFEANCHOR_DB"]=str(ROOT/"data"/"lifeanchor.sqlite3")
+    env["PYTHONPATH"] = os.pathsep.join(
+        value for value in (str(ROOT), env.get("PYTHONPATH", "")) if value
+    )
     proc=subprocess.run([sys.executable,str(path)],
         input="\n".join(json.dumps(x) for x in commands)+"\n",
         text=True,capture_output=True,timeout=15,env=env)

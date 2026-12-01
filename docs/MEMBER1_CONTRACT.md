@@ -418,8 +418,8 @@ outputs as untrusted claims and preserve deterministic ProofGap authority.
 
 ### Bounded failures and errors
 
-Each API attempt has an **8-second** HTTP/async deadline. The whole request/retry
-coroutine has a **27-second** deadline. At most **3 attempts**; SDK retries are
+Each API attempt has a **15-second** HTTP/async deadline. The whole request/retry
+coroutine has a **47-second** deadline. At most **3 attempts**; SDK retries are
 explicitly disabled (`attempts=1`) to avoid multiplying budgets. Retry transient
 transport failures, timeouts and HTTP 408/429/500/502/503/504 with 0.5/1-second
 backoff. A numeric `Retry-After` up to 2 seconds is respected; a larger, date-form
@@ -438,7 +438,7 @@ nontransient failures. Caller cancellation propagates normally and closes resour
 | `AITimeoutError` | `timeout` | HTTP 408/504, transport/attempt timeout or total deadline exhausted. |
 | `AIProviderError` | `provider` | Remaining provider/network/SDK-operation failures. |
 
-Messages are static and omit credentials, user prompt, provider body and raw
+Messages use static text plus allowlisted diagnostics and omit credentials, user prompt, provider body and raw
 Pydantic validation inputs. Provider/validation exception chains are suppressed.
 The module writes no logs. M3 should log sanitized type/code only, never prompts,
 API keys, provider responses or validation inputs; M3 owns HTTP status mapping.
@@ -539,7 +539,7 @@ unknown order/date and a safe query, not overall extraction quality or email saf
   request serialization through an in-memory HTTP transport; no live verification
   is claimed. Live smoke remains opt-in and skipped until explicitly configured.
 
-Final Phase 1 validation: **48 tests discovered, 47 passed, 0 failed, 1 skipped**.
+Original Phase 1 validation: **48 tests discovered, 47 passed, 0 failed, 1 skipped**.
 This includes the unchanged 14 Phase 0 tests and 33 passing new offline intent tests;
 the skipped test is the opt-in live Gemini smoke. Provider calls in standard tests
 are mocked; the SDK transport test uses the real SDK with an in-memory HTTP mock.
@@ -547,3 +547,79 @@ are mocked; the SDK transport test uses the real SDK with an in-memory HTTP mock
 
 Stop at Phase 1. Do not implement email evidence extraction, narration, drafts,
 ElevenLabs or backend wiring as part of this change.
+
+## Phase 1 live failure diagnostics
+
+`AIError` now exposes `safe_diagnostics()` with allowlisted `code`, integer
+`http_status`, canonical `provider_status` and a static `provider_category`.
+Exception text includes those same safe values. Raw provider messages, bodies,
+headers, credentials and arbitrary provider status strings remain excluded.
+This distinguishes HTTP 400 schema/config rejection, authentication/project
+access failures, missing models, quotas, transport and SDK-side validation.
+A category identifies a diagnostic class; it does not alone prove the root cause.
+
+Run the following in the **same PowerShell terminal that already contains the
+configured key/model**. No key needs to be printed or pasted into chat:
+
+```powershell
+Set-Location 'C:\Users\admin\Documents\LifeAnchor'
+.venv/Scripts/python.exe -m backend.ai.gemini_diagnostics --live
+```
+
+The explicit `--live` flag authorizes only fixed synthetic probes. For `v1` and
+`v1beta` separately, it checks configured-model metadata/access, then a basic text
+request, then the unchanged production structured schema if the basic request
+was accepted. It records local Pydantic/grounding validation separately from API
+acceptance. No model/version fallback is performed. The diagnostic exit code
+reflects the production version, not success on an alternative version.
+
+Current compatibility evidence: installed SDK 3.6.1 and Pydantic 2.14.4 pass
+`pip check`; real SDK serialization passes the in-memory transport test. The
+unchanged schema uses six required nullable string fields (money stays a string),
+supported JSON Schema keywords, and a date format. Google documents structured
+output support on both API versions, but documentation and mocked transport
+success cannot verify availability or schema acceptance for a particular project.
+
+The reported legacy traceback suppressed its original provider details. The key
+and model from the user's PowerShell session are not visible in the agent's
+process, even outside the sandbox. Live project/model verification is therefore
+performed through the safe diagnostic report and smoke result from that terminal.
+
+The user's first live diagnostic report confirmed that both versions returned
+model metadata with `generateContent` advertised, but both basic requests failed
+with HTTP `400 INVALID_ARGUMENT` before a schema was submitted. This excludes the
+Pydantic response schema as the cause of that particular basic-request failure;
+metadata access alone does not prove permission to generate content. The updated
+diagnostic basic request has no generation parameters. Its error report includes
+`provider_hints`, extracted exclusively from a fixed public vocabulary, to identify
+the rejection without copying raw error messages or private identifiers.
+
+Confirmed root cause from the user's live diagnostic: HTTP `400 INVALID_ARGUMENT`,
+`provider_category: timeout_below_minimum`, `minimum_timeout_seconds: 10`, for both
+versions. The SDK translates `HttpOptions(timeout=8000)` (milliseconds) into an
+`X-Server-Timeout: 8` header. Gemini rejects that manually supplied deadline before
+generation. This was a Phase 1 timeout configuration error. No schema, model,
+API version or SDK dependency change is needed to correct that rejection.
+
+Fix: use 15,000 milliseconds for HTTP timeout and a matching 15-second async attempt
+deadline. The total retry coroutine budget is 47 seconds, allowing three attempts
+with ordinary backoff while remaining bounded. SDK retries remain disabled. M3
+should account for this updated budget in its orchestration timeouts.
+
+The SDK transport regression test now reproduces the real HTTP 400 for server
+deadlines below ten seconds and asserts the outgoing header equals `15`. A separate
+test checks safe categorization, parsing the public numeric minimum, and no retries
+on this nontransient HTTP 400. The Pydantic schema and precision rules are unchanged.
+
+Offline fix regression results: **56 discovered, 55 passed, 0 failed,
+1 opt-in live smoke skipped** in the agent environment; `pip check` passes.
+
+Live verification, reported by the user from the existing configured PowerShell
+session after applying the fix: model access accepted with `generateContent`
+advertised, basic generation accepted, the exact production structured request
+accepted, and local Pydantic/grounding validation passed on **both `v1` and
+`v1beta`**. The separate live synthetic refund smoke passed: **1 test, 1 passed,
+0 failed**, in 1.580 seconds. Thus authenticated generation/project access, selected
+model availability and schema acceptance are verified by that terminal run.
+The agent did not read or receive the key. Production remains explicitly on `v1`;
+SDK 3.6.1 and Pydantic 2.14.4 work unchanged. No Phase 2 work was started.

@@ -21,8 +21,9 @@ MAX_INPUT_CHARS = 4000
 MAX_RESPONSE_CHARS = 16000
 MAX_QUERY_CHARS = 256
 MAX_QUERY_TERMS = 12
-REQUEST_TIMEOUT_SECONDS = 8
-TOTAL_TIMEOUT_SECONDS = 27
+# The SDK also sends this timeout as X-Server-Timeout. Gemini rejects values <10s.
+REQUEST_TIMEOUT_SECONDS = 15
+TOTAL_TIMEOUT_SECONDS = 47  # Three attempts plus ordinary bounded backoff.
 MAX_ATTEMPTS = 3
 MAX_BACKOFF_SECONDS = 2
 
@@ -62,12 +63,81 @@ _QUERY_FAMILIES = (
     frozenset({"refund", "return", "returned", "credit"}),
     frozenset({"internship", "intern", "application", "applied", "apply"}),
 )
+_PROVIDER_STATUSES = frozenset({
+    "OK", "CANCELLED", "UNKNOWN", "INVALID_ARGUMENT", "DEADLINE_EXCEEDED",
+    "NOT_FOUND", "ALREADY_EXISTS", "PERMISSION_DENIED", "RESOURCE_EXHAUSTED",
+    "FAILED_PRECONDITION", "ABORTED", "OUT_OF_RANGE", "UNIMPLEMENTED", "INTERNAL",
+    "UNAVAILABLE", "DATA_LOSS", "UNAUTHENTICATED",
+})
+_PROVIDER_CATEGORIES = frozenset({
+    "invalid_api_key", "access_denied", "service_disabled", "model_not_found",
+    "quota_exceeded", "timeout", "transient_server_error", "invalid_request",
+    "schema_request_rejected", "generation_config_rejected", "api_version_incompatible",
+    "sdk_validation", "tls", "network", "unknown_sdk_error", "unknown_provider_error",
+    "unsupported_location", "billing_required", "unsupported_endpoint", "output_limit",
+    "api_key_restricted",
+    "compromised_api_key",
+    "timeout_below_minimum",
+})
+_DIAGNOSTIC_WORDS = frozenset("""
+api key api_key invalid valid not supported unsupported available unavailable use
+user location country region restricted restriction billing payment paid free tier
+required requires require enabled disabled enable expired revoked blocked forbidden
+permission access denied project service account suspended quota limit exceeded
+model models generatecontent generate_content interactions endpoint method request
+parameter parameters argument arguments value values field fields unknown name
+maxoutputtokens max_output_tokens temperature candidatecount candidate_count
+generationconfig generation_config responsejsonschema response_json_schema responseschema
+response_schema anyof additionalproperties maxlength minlength format date null
+minimum maximum must be greater less than equal at least cannot should thinking
+budget thinkingbudget thinking_budget token tokens output input too small large
+system instruction instructions developer content contents text empty missing
+terms consent supportedgenerationmethods generate http referrer referer address
+ip authentication unauthenticated credentials credential restrictions
+leaked reported compromised
+deadline timeout short long second seconds millisecond milliseconds ms version revision
+sdk client server outdated old older newer header headers payload size length
+""".split())
+
+
+def _safe_provider_hints(error: Exception) -> list[str]:
+    """Return only fixed public vocabulary; never raw provider text or identifiers."""
+    message = getattr(error, "message", "")
+    if not isinstance(message, str):
+        return []
+    return [word for word in re.findall(r"[a-z_]+", message.casefold())
+            if word in _DIAGNOSTIC_WORDS][:40]
+
+
+def _safe_timeout_minimum(error: Exception) -> int | None:
+    message = getattr(error, "message", "")
+    if not isinstance(message, str) or not any(word in message.casefold() for word in ("deadline", "timeout")):
+        return None
+    match = re.search(r"minimum(?:\s+allowed)?(?:\s+(?:deadline|timeout))?\s*(?:is|:|of)?\s*([0-9]{1,3})\s*(?:s\b|seconds?\b)", message, re.IGNORECASE)
+    if match and 1 <= int(match[1]) <= 300:
+        return int(match[1])
+    return None
 
 
 class AIError(Exception):
     """Sanitized integration error. Log the class/code, never provider internals."""
 
     code = "ai_error"
+
+    def __init__(self, message: str, *, http_status: int | None = None,
+                 provider_status: str | None = None, provider_category: str | None = None):
+        self.http_status = http_status if type(http_status) is int and 100 <= http_status <= 599 else None
+        self.provider_status = provider_status if isinstance(provider_status, str) and provider_status in _PROVIDER_STATUSES else None
+        self.provider_category = provider_category if isinstance(provider_category, str) and provider_category in _PROVIDER_CATEGORIES else None
+        diagnostics = ", ".join(str(value) for value in (
+            self.http_status, self.provider_status, self.provider_category
+        ) if value is not None)
+        super().__init__(f"{message} [{diagnostics}]" if diagnostics else message)
+
+    def safe_diagnostics(self) -> dict[str, str | int | None]:
+        """Allowlisted diagnostics only; never provider messages, bodies or headers."""
+        return {"code": self.code, "http_status": self.http_status,
+                "provider_status": self.provider_status, "provider_category": self.provider_category}
 
 
 class AIConfigurationError(AIError):
@@ -200,15 +270,67 @@ def _provider_error(error: errors.APIError) -> tuple[AIError, bool]:
             detail.get("reason") for detail in envelope["details"]
             if isinstance(detail, dict) and isinstance(detail.get("reason"), str)
         }
-    if error.code in {401, 403} or reasons & {"API_KEY_INVALID", "API_KEY_EXPIRED"}:
-        return AIAuthenticationError("Gemini authentication or access was rejected."), False
+    category = "unknown_provider_error"
+    # Inspect known markers to classify; never copy message fragments into output.
+    message = error.message.casefold() if isinstance(error.message, str) else ""
+    if reasons & {"API_KEY_INVALID", "API_KEY_EXPIRED"} or error.code == 401:
+        category = "invalid_api_key"
+    elif reasons & {"SERVICE_DISABLED", "API_DISABLED"}:
+        category = "service_disabled"
+    elif reasons & {"API_KEY_SERVICE_BLOCKED", "API_KEY_HTTP_REFERRER_BLOCKED", "API_KEY_IP_ADDRESS_BLOCKED"}:
+        category = "api_key_restricted"
+    elif "api key" in message and any(marker in message for marker in ("leaked", "compromised")):
+        category = "compromised_api_key"
+    elif error.code == 403:
+        category = "access_denied"
+    elif "minimum" in message and any(marker in message for marker in ("timeout", "deadline")):
+        category = "timeout_below_minimum"
+    elif any(marker in message for marker in ("location is not supported", "unsupported location", "country is not supported", "region is not supported")):
+        category = "unsupported_location"
+    elif any(marker in message for marker in ("billing", "paid tier", "payment required")):
+        category = "billing_required"
+    elif "api key" in message and any(marker in message for marker in ("not valid", "invalid", "expired")):
+        category = "invalid_api_key"
+    elif "interactions" in message and any(marker in message for marker in ("use ", "only", "not supported")):
+        category = "unsupported_endpoint"
+    elif any(marker in message for marker in ("maxoutputtokens", "max_output_tokens", "thinking_budget", "thinkingbudget")):
+        category = "output_limit"
+    elif "api version" in message and error.code in {400, 404}:
+        category = "api_version_incompatible"
+    elif error.code == 400 and any(marker in message for marker in (
+        "responsejsonschema", "response_json_schema", "responseschema", "response_schema",
+        "additionalproperties", "anyof", "json schema",
+    )):
+        category = "schema_request_rejected"
+    elif error.code == 400 and any(marker in message for marker in (
+        "temperature", "candidatecount", "candidate_count", "generationconfig", "generation_config",
+    )):
+        category = "generation_config_rejected"
+    elif error.code in {404, 410}:
+        category = "model_not_found"
+    elif error.code == 429:
+        category = "quota_exceeded"
+    elif error.code in {408, 504}:
+        category = "timeout"
+    elif error.code in {500, 502, 503}:
+        category = "transient_server_error"
+    elif error.code == 400:
+        category = "invalid_request"
+    metadata = {"http_status": error.code, "provider_status": error.status, "provider_category": category}
+    if error.code in {401, 403} or category in {"invalid_api_key", "api_key_restricted", "compromised_api_key"}:
+        return AIAuthenticationError("Gemini authentication or access was rejected.", **metadata), False
     if error.code in {404, 410}:
-        return AIModelUnavailableError("The configured Gemini model is unavailable."), False
+        return AIModelUnavailableError("The configured Gemini model is unavailable.", **metadata), False
     if error.code == 429:
-        return AIRateLimitError("Gemini rate limit or quota was exceeded."), True
+        return AIRateLimitError("Gemini rate limit or quota was exceeded.", **metadata), True
     if error.code in {408, 504}:
-        return AITimeoutError("Gemini request timed out."), True
-    return AIProviderError("Gemini could not complete the request."), error.code in {500, 502, 503}
+        return AITimeoutError("Gemini request timed out.", **metadata), True
+    return AIProviderError("Gemini could not complete the request.", **metadata), error.code in {500, 502, 503}
+
+
+def _sdk_error(error: Exception) -> AIError:
+    category = "sdk_validation" if isinstance(error, (ValueError, TypeError)) else "unknown_sdk_error"
+    return AIProviderError("Gemini SDK operation failed.", provider_category=category)
 
 
 def _retry_delay(error: Exception, attempt: int) -> float | None:
@@ -226,8 +348,8 @@ def _retry_delay(error: Exception, attempt: int) -> float | None:
     return min(delay, MAX_BACKOFF_SECONDS)
 
 
-async def _request(client: genai.client.AsyncClient, model: str, user_prompt: str) -> types.GenerateContentResponse:
-    config = types.GenerateContentConfig(
+def _intent_generation_config() -> types.GenerateContentConfig:
+    return types.GenerateContentConfig(
         system_instruction=_SYSTEM_INSTRUCTION,
         response_mime_type="application/json",
         response_json_schema=UserIntentExtraction.model_json_schema(),
@@ -236,6 +358,10 @@ async def _request(client: genai.client.AsyncClient, model: str, user_prompt: st
         candidate_count=1,
         automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
     )
+
+
+async def _request(client: genai.client.AsyncClient, model: str, user_prompt: str) -> types.GenerateContentResponse:
+    config = _intent_generation_config()
     contents = json.dumps({"untrusted_user_prompt": user_prompt}, ensure_ascii=True)
     for attempt in range(MAX_ATTEMPTS):
         retry = True
@@ -248,13 +374,13 @@ async def _request(client: genai.client.AsyncClient, model: str, user_prompt: st
             failure, retry = _provider_error(error)
             delay = _retry_delay(error, attempt) if retry else None
         except (TimeoutError, httpx.TimeoutException, httpx2.TimeoutException):
-            failure = AITimeoutError("Gemini request timed out.")
+            failure = AITimeoutError("Gemini request timed out.", provider_category="timeout")
             delay = 0.5 * (2 ** attempt)
         except (httpx.TransportError, httpx2.TransportError):
-            failure = AIProviderError("Gemini network transport failed.")
+            failure = AIProviderError("Gemini network transport failed.", provider_category="network")
             delay = 0.5 * (2 ** attempt)
-        except Exception:
-            raise AIProviderError("Gemini could not complete the request.") from None
+        except Exception as error:
+            raise _sdk_error(error) from None
         if not retry or delay is None or attempt == MAX_ATTEMPTS - 1:
             raise failure from None
         await asyncio.sleep(min(delay, MAX_BACKOFF_SECONDS))

@@ -13,6 +13,7 @@ from google import genai
 from google.genai import errors, types
 
 from backend.ai import gemini_client as ai
+from backend.ai import gemini_diagnostics as diagnostics
 from backend.ai.schemas import UserIntentExtraction
 
 
@@ -57,6 +58,7 @@ class Member1IntentTests(unittest.IsolatedAsyncioTestCase):
         self.factory = self.factory_patch.start()
         self.addCleanup(self.factory_patch.stop)
         self.owner = self.factory.return_value
+        self.owner.__enter__.return_value = self.owner
         self.client = self.owner.aio.__aenter__.return_value
         self.generate = AsyncMock(return_value=response())
         self.client.models.generate_content = self.generate
@@ -78,7 +80,7 @@ class Member1IntentTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(config.tools)
         options = self.factory.call_args.kwargs["http_options"]
         self.assertEqual(options.api_version, "v1")
-        self.assertEqual(options.timeout, 8000)
+        self.assertEqual(options.timeout, 15000)
         self.assertEqual(options.retry_options.attempts, 1)
         self.assertFalse(self.factory.call_args.kwargs["enterprise"])
         self.owner.__exit__.assert_called_once()
@@ -325,6 +327,11 @@ class Member1IntentTests(unittest.IsolatedAsyncioTestCase):
         requests = []
         def handler(request):
             requests.append(request)
+            if int(request.headers.get("X-Server-Timeout", "0")) < 10:
+                return httpx2.Response(400, json={"error": {
+                    "code": 400, "status": "INVALID_ARGUMENT",
+                    "message": "Manually set deadline is too short. Minimum allowed deadline is 10s.",
+                }})
             return httpx2.Response(200, json=response().model_dump(mode="json", by_alias=True, exclude_none=True))
 
         async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as transport:
@@ -337,10 +344,97 @@ class Member1IntentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(requests), 1)
         self.assertEqual(requests[0].url.host, "generativelanguage.googleapis.com")
         self.assertEqual(requests[0].url.path, "/v1/models/gemini-3.5-flash-lite:generateContent")
+        self.assertEqual(requests[0].headers["X-Server-Timeout"], "15")
         body = json.loads(requests[0].content)
         self.assertEqual(body["generationConfig"]["responseMimeType"], "application/json")
         self.assertFalse(body["generationConfig"]["responseJsonSchema"]["additionalProperties"])
         self.assertIsNone(body.get("tools"))
+
+    async def test_safe_provider_diagnostics_keep_status_without_sensitive_details(self):
+        self.generate.side_effect = errors.APIError(400, {"error": {
+            "status": "INVALID_ARGUMENT",
+            "message": "Unknown name responseJsonSchema; synthetic-sensitive-key; private prompt",
+        }})
+        with self.assertRaises(ai.AIProviderError) as caught:
+            await ai.extract_user_intent(_REFUND_PROMPT)
+        self.assertEqual(caught.exception.safe_diagnostics(), {
+            "code": "provider", "http_status": 400,
+            "provider_status": "INVALID_ARGUMENT", "provider_category": "schema_request_rejected",
+        })
+        self.assertIn("400", str(caught.exception))
+        self.assertNotIn("synthetic-sensitive-key", str(caught.exception))
+        self.assertNotIn("private prompt", str(caught.exception))
+        self.assertEqual(self.generate.await_count, 1)
+
+    async def test_provider_metadata_is_strictly_allowlisted(self):
+        for status in ("SECRET", {"private": "body"}, ["INVALID_ARGUMENT"]):
+            with self.subTest(status_type=type(status)):
+                error = ai.AIProviderError("Static", http_status=True,
+                    provider_status=status, provider_category="private-data")
+                self.assertIsNone(error.http_status)
+                self.assertIsNone(error.provider_status)
+                self.assertIsNone(error.provider_category)
+
+    async def test_diagnostic_distinguishes_project_access_and_sdk_failures(self):
+        failure, retry = ai._provider_error(api_error(403, reason="SERVICE_DISABLED"))
+        self.assertIsInstance(failure, ai.AIAuthenticationError)
+        self.assertEqual(failure.provider_category, "service_disabled")
+        self.assertFalse(retry)
+        self.generate.side_effect = ValueError("private SDK details")
+        with self.assertRaises(ai.AIProviderError) as caught:
+            await ai.extract_user_intent(_REFUND_PROMPT)
+        self.assertEqual(caught.exception.provider_category, "sdk_validation")
+        self.assertNotIn("private SDK", str(caught.exception))
+
+    async def test_live_diagnostic_probes_basic_before_structured_for_each_version(self):
+        self.client.models.get = AsyncMock(return_value=types.Model(supported_actions=["generateContent"]))
+        report = await diagnostics.diagnose()
+        self.assertEqual(self.generate.await_count, 4)
+        calls = self.generate.await_args_list
+        self.assertIsNone(calls[0].kwargs["config"].response_json_schema)
+        self.assertEqual(calls[1].kwargs["config"].response_json_schema, UserIntentExtraction.model_json_schema())
+        for version in ("v1", "v1beta"):
+            self.assertEqual(report["versions"][version]["model_access"]["result"], "accepted")
+            self.assertEqual(report["versions"][version]["local_validation"]["result"], "passed")
+        self.assertNotIn(_SYNTHETIC_ENV["GEMINI_API_KEY"], json.dumps(report))
+
+    async def test_live_diagnostic_skips_structure_after_failed_basic(self):
+        self.client.models.get = AsyncMock(side_effect=api_error(404))
+        self.generate.side_effect = api_error(403)
+        report = await diagnostics.diagnose()
+        self.assertEqual(self.generate.await_count, 2)
+        self.assertEqual(report["versions"]["v1"]["structured"]["result"], "not_run")
+        self.assertEqual(report["versions"]["v1beta"]["basic"]["http_status"], 403)
+
+    async def test_live_diagnostic_without_key_does_not_create_client(self):
+        with patch.dict(os.environ, {"GEMINI_API_KEY": ""}):
+            report = await diagnostics.diagnose()
+        self.factory.assert_not_called()
+        self.assertEqual(report["versions"], {})
+        self.assertIn("configuration", report)
+
+    async def test_provider_hints_only_emit_fixed_public_vocabulary(self):
+        error = errors.APIError(400, {"error": {"message":
+            "User location is not supported for the API use. synthetic-private-key customer@example.com 1234567890"}})
+        failure, _ = ai._provider_error(error)
+        self.assertEqual(failure.provider_category, "unsupported_location")
+        hints = ai._safe_provider_hints(error)
+        self.assertEqual(hints, ["user", "location", "not", "supported", "api", "use", "key"])
+        self.assertNotIn("synthetic-private-key", json.dumps(hints))
+
+    async def test_server_minimum_deadline_rejection_is_actionable_and_not_retried(self):
+        error = errors.APIError(400, {"error": {
+            "status": "INVALID_ARGUMENT",
+            "message": "Manually set deadline 8s is too short. Minimum allowed deadline is 10s.",
+        }})
+        self.generate.side_effect = error
+        with self.assertRaises(ai.AIProviderError) as caught:
+            await ai.extract_user_intent(_REFUND_PROMPT)
+        self.assertEqual(caught.exception.http_status, 400)
+        self.assertEqual(caught.exception.provider_category, "timeout_below_minimum")
+        self.assertEqual(ai._safe_timeout_minimum(error), 10)
+        self.assertEqual(self.generate.await_count, 1)
+        self.sleep.assert_not_awaited()
 
 
 @unittest.skipUnless(os.environ.get("LIFEANCHOR_RUN_LIVE_GEMINI") == "1", "Opt-in synthetic live Gemini smoke is disabled")

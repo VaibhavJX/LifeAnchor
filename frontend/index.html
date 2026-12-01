@@ -150,6 +150,7 @@ footer{font-size:12px;color:var(--muted);padding:12px 0 28px}
     <nav>
       <a class="nav active" data-tab="app">◈ Dashboard</a>
       <a class="nav" data-tab="inbox">⌕ Gmail &amp; Activity</a>
+      <a class="nav" data-tab="plugins">◫ MCP Plugins</a>
       <a class="nav" data-tab="seller">✉ Seller Test Bot</a>
     </nav>
     <div class="sidefoot" id="sideStatus">
@@ -213,6 +214,13 @@ footer{font-size:12px;color:var(--muted);padding:12px 0 28px}
             <div id="detail"><p class="empty">Select a responsibility on the left to inspect evidence, SLA status, and Gmail actions.</p></div>
             <div id="audioWrap" style="margin-top:12px"></div>
           </div>
+          <div class="panel" id="visibleOutputPanel" style="display:none">
+            <div class="panel-head">
+              <h2 id="visibleOutputTitle">Live Output</h2>
+              <button class="btn ghost" type="button" onclick="$('visibleOutputPanel').style.display='none'" style="padding:4px 10px">Hide</button>
+            </div>
+            <div id="visibleOutputBody" class="mono-list"></div>
+          </div>
         </div>
       </div>
     </section>
@@ -248,7 +256,47 @@ footer{font-size:12px;color:var(--muted);padding:12px 0 28px}
       </div>
     </section>
 
-    <!-- TAB 3: SELLER TEST BOT -->
+    <!-- TAB 3: MCP PLUGINS & AI INTERPRETER -->
+    <section id="tabPlugins" style="display:none">
+      <div class="header">
+        <div>
+          <div class="eyebrow">Extensible MCP Protocol · AI Interpreter</div>
+          <h1>MCP Plugins &amp; Data Sources</h1>
+          <p class="sub">Attach any MCP stdio server (Google Calendar, Amazon Order Tracking, Notion, custom tools). LifeAnchor discovers tools via <code>tools/list</code> and uses Gemini AI to interpret raw MCP output into cases.</p>
+        </div>
+      </div>
+      <div id="pluginMessage" class="toast" role="status"></div>
+      <div class="workspace">
+        <div>
+          <div class="panel">
+            <h2>Registered MCP Plugins</h2>
+            <div id="pluginsList"><p class="empty">Loading plugins…</p></div>
+          </div>
+          <div class="panel">
+            <h2>+ Attach Custom MCP Plugin</h2>
+            <form id="pluginForm">
+              <div class="kv-grid">
+                <div><div class="label">Plugin ID</div><input id="plId" placeholder="e.g. notion_tasks" pattern="[a-z0-9_-]+" required></div>
+                <div><div class="label">Display Name</div><input id="plName" placeholder="e.g. Notion Tasks" required></div>
+                <div><div class="label">Command</div><input id="plCmd" placeholder="e.g. python or npx" required></div>
+                <div><div class="label">Args (space-separated)</div><input id="plArgs" placeholder="e.g. path/to/server.py"></div>
+                <div><div class="label">Default Tool (optional)</div><input id="plTool" placeholder="Auto-detects first tool"></div>
+                <div><div class="label">Description</div><input id="plDesc" placeholder="What data does this MCP provide?"></div>
+              </div>
+              <div class="btn-row" style="margin-top:14px">
+                <button class="btn primary" type="submit">Register MCP Plugin</button>
+              </div>
+            </form>
+          </div>
+        </div>
+        <div class="panel">
+          <h2>AI Interpreter &amp; MCP Output</h2>
+          <div id="pluginOutput" class="mono-list"><p class="empty">Click "Inspect Tools" or "Sync &amp; AI Interpret" on any plugin to see live MCP protocol output and Gemini's interpretation.</p></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: SELLER TEST BOT -->
     <section id="tabSeller" style="display:none">
       <div class="header">
         <div>
@@ -408,8 +456,8 @@ function render(){
     </div>`;
 
   if(c.evidence?.length){
-    html+=`<hr class="rule"><div class="label">Evidence (${c.evidence.length})</div>`+
-      c.evidence.map(e=>`<div style="margin:6px 0;font-size:13px"><b>${clean(e.type)}</b> · ${clean(e.subject||e.source_ref)}${e.summary?`<div class="empty">${clean(e.summary)}</div>`:""}</div>`).join("");
+    html+=`<hr class="rule"><div class="label">Evidence — most recent first (${c.evidence.length})</div>`+
+      c.evidence.slice().reverse().map(e=>`<div style="margin:6px 0;font-size:13px"><b>${clean(e.type)}</b> · ${clean(e.subject||e.source_ref)}${e.summary?`<div class="empty">${clean(e.summary)}</div>`:""}</div>`).join("");
   }
 
   html+=`<hr class="rule"><div class="label">Timeline</div><div class="timeline">`+
@@ -448,12 +496,26 @@ async function runN8nTrigger(caseId){
   try{const r=await api("/api/integrations/n8n/trigger",{case_id:caseId});
     note("n8n follow-up triggered (HTTP "+r.status_code+")")}catch(e){note(e.message,true)}
 }
+function showVisibleOutput(title,itemsHtml){
+  $("visibleOutputTitle").textContent=title;
+  $("visibleOutputBody").innerHTML=itemsHtml||'<p class="empty">No items returned.</p>';
+  $("visibleOutputPanel").style.display="block";
+}
 async function perform(act){
   const c=getCase();if(!c)return;
   try{
-    if(act==="check"){const r=await api("/api/cases/check",{case_id:c.id,query:$("checkQuery").value.trim()||null});note(r.message)}
-    if(act==="draft"){await api("/api/cases/draft",{case_id:c.id});note("Follow-up draft prepared")}
-    if(act==="verify"){await api("/api/cases/verify",{case_id:c.id});note("Verification recorded")}
+    if(act==="check"){
+      const r=await api("/api/cases/check",{case_id:c.id,query:$("checkQuery").value.trim()||null});
+      note(r.message);
+      const ems=r.inspected_emails||[];
+      showVisibleOutput("Live Gmail Follow-up Inspection",ems.length?ems.map(m=>`<div><b>${clean(m.subject||"(no subject)")}</b> · <span class="pill">${clean(m.intent)}</span><br><small>${clean(m.date||"")} · ${clean(m.analyzer||"")}</small><br>${clean(m.summary||"")}</div>`).join(""):'<div>No new unseen emails matched this case.</div>');
+    }
+    if(act==="draft"){
+      const r=await api("/api/cases/draft",{case_id:c.id});
+      note(`Follow-up draft prepared (${r.generator||"template"})`);
+      showVisibleOutput(`Generated Draft (${r.generator||"template"})`,`<div><pre style="white-space:pre-wrap;margin:0">${clean(r.body)}</pre></div>`);
+    }
+    if(act==="verify"){await api("/api/cases/verify",{case_id:c.id});note("Verification recorded — case resolved!")}
     if(act==="approve"||act==="reject"){
       const a=state.actions.find(x=>x.case_id===c.id&&x.status==="pending");
       await api("/api/cases/review",{case_id:c.id,action_id:a.id,decision:act==="approve"?"approve":"reject"});
@@ -471,6 +533,8 @@ $("discover").onclick=async()=>{
     if(r.case_id)selected=r.case_id;
     await refresh();
     note(`Scanned ${r.scanned} Gmail messages: created ${r.created_count}, updated ${r.updated_count||0}, skipped ${r.skipped_count}`);
+    const rows=(r.results||[]).map(x=>`<div><b>${clean(x.subject||"(no subject)")}</b> · <span class="pill">${clean(x.outcome)}</span>${x.intent?` · ${clean(x.intent)}`:""}<br><small>${clean(x.merchant||"")} · ${clean(x.date||"")} ${x.analyzer?`· ${clean(x.analyzer)}`:""}</small><br>${clean(x.summary||"")}</div>`).join("");
+    showVisibleOutput("Gmail Scan Results (Most Recent First)",rows);
   }catch(e){note(e.message,true)}
 };
 $("checkSla").onclick=async()=>{
@@ -479,6 +543,8 @@ $("checkSla").onclick=async()=>{
     const s=r.summary||{};
     await refresh();
     note(`SLA check complete: ${s.breached_count||0} breached of ${s.total_checked||0} active cases (max Tier ${s.max_tier||0})`);
+    const rows=(r.cases||[]).map(x=>`<div><b>${clean(x.title)}</b> · <span class="pill ${x.escalation_tier>0?"waiting":"resolved"}">Tier ${x.escalation_tier} (${x.days_overdue}d overdue)</span><br>${clean(x.recommended_action)}</div>`).join("");
+    showVisibleOutput("SLA Drift & Silent Breach Report",rows);
   }catch(e){note(e.message,true)}
 };
 $("connectGmail").onclick=async()=>{
@@ -556,13 +622,78 @@ $("botAutoReplyBtn").onclick=async()=>{
   }catch(e){botNote(e.message,true)}
 };
 
+function pluginNote(msg,err=false){$("pluginMessage").textContent=msg;$("pluginMessage").className="toast"+(err?" error":"")}
+async function loadPlugins(){
+  try{
+    const r=await api("/api/plugins");
+    const list=r.plugins||[];
+    $("pluginsList").innerHTML=list.map(p=>`<div class="case-item" style="cursor:default">
+      <span><b>${clean(p.name)}</b> <small>(${clean(p.id)}${p.builtin?" · built-in":" · custom"})</small><small>${clean(p.description||p.command)}</small></span>
+      <span style="display:flex;gap:6px;flex-wrap:wrap">
+        <button type="button" class="btn" data-pl-tools="${clean(p.id)}">Inspect Tools</button>
+        <button type="button" class="btn primary" data-pl-sync="${clean(p.id)}">Sync &amp; AI Interpret</button>
+        ${p.builtin?"":`<button type="button" class="btn ghost danger" data-pl-del="${clean(p.id)}">Remove</button>`}
+      </span>
+    </div>`).join("");
+    document.querySelectorAll("[data-pl-tools]").forEach(b=>b.onclick=()=>inspectPluginTools(b.dataset.plTools));
+    document.querySelectorAll("[data-pl-sync]").forEach(b=>b.onclick=()=>syncPlugin(b.dataset.plSync));
+    document.querySelectorAll("[data-pl-del]").forEach(b=>b.onclick=()=>deletePlugin(b.dataset.plDel));
+  }catch(e){pluginNote(e.message,true)}
+}
+async function inspectPluginTools(pid){
+  try{
+    pluginNote(`Querying tools/list on ${pid}…`);
+    const r=await api(`/api/plugins/${encodeURIComponent(pid)}/tools`);
+    const tools=r.tools||[];
+    $("pluginOutput").innerHTML=`<div><b>${clean(pid)}</b> exposes ${tools.length} MCP tool(s):</div>`+
+      tools.map(t=>`<div><b>${clean(t.name)}</b><br><small>${clean(t.description||"")}</small><pre style="white-space:pre-wrap;margin:4px 0 0">${clean(JSON.stringify(t.inputSchema||{},null,2))}</pre></div>`).join("");
+    pluginNote(`Discovered ${tools.length} tool(s) from ${pid}`);
+  }catch(e){pluginNote(e.message,true)}
+}
+async function syncPlugin(pid){
+  try{
+    pluginNote(`Running MCP tool & Gemini AI interpreter for ${pid}…`);
+    const r=await api(`/api/plugins/${encodeURIComponent(pid)}/sync`,{});
+    if(r.case_id)selected=r.case_id;
+    await refresh();
+    const items=r.interpreted_items||[];
+    $("pluginOutput").innerHTML=
+      `<div><b>Plugin:</b> ${clean(r.plugin_id)} · <b>Tool:</b> ${clean(r.tool)} · <b>AI Interpreter:</b> ${clean(r.interpreter)}<br>Created: ${r.created_count}, Updated: ${r.updated_count}, Skipped: ${r.skipped_count}</div>`+
+      items.map(it=>`<div><b>${clean(it.title)}</b> · <span class="pill">${clean(it.category)}</span> · ${clean(it.intent)}<br><small>${clean(it.merchant||"")} ${it.due_at?`· due ${clean(it.due_at)}`:""}</small><br>${clean(it.summary||"")}</div>`).join("")+
+      `<div><b>Raw MCP Output:</b><pre style="white-space:pre-wrap;margin:6px 0 0">${clean(JSON.stringify(r.raw_payload,null,2).slice(0,2500))}</pre></div>`;
+    pluginNote(`Synced ${pid}: created ${r.created_count}, updated ${r.updated_count} via ${r.interpreter}`);
+  }catch(e){pluginNote(e.message,true)}
+}
+async function deletePlugin(pid){
+  try{await fetch(`/api/plugins/${encodeURIComponent(pid)}`,{method:"DELETE"});await loadPlugins();pluginNote(`Removed ${pid}`)}catch(e){pluginNote(e.message,true)}
+}
+$("pluginForm").onsubmit=async e=>{
+  e.preventDefault();
+  try{
+    const argsRaw=$("plArgs").value.trim();
+    const body={
+      id:$("plId").value.trim(),
+      name:$("plName").value.trim(),
+      command:$("plCmd").value.trim(),
+      args:argsRaw?argsRaw.split(/\s+/):[],
+      default_tool:$("plTool").value.trim()||null,
+      description:$("plDesc").value.trim(),
+      enabled:true
+    };
+    await api("/api/plugins",body);
+    $("pluginForm").reset();await loadPlugins();pluginNote(`Registered MCP plugin '${body.id}'`);
+  }catch(e){pluginNote(e.message,true)}
+};
+
 document.querySelectorAll(".nav").forEach(a=>a.onclick=()=>{
   document.querySelectorAll(".nav").forEach(x=>x.classList.remove("active"));
   a.classList.add("active");
   const t=a.dataset.tab;
   $("tabApp").style.display=t==="app"?"block":"none";
   $("tabInbox").style.display=t==="inbox"?"block":"none";
+  $("tabPlugins").style.display=t==="plugins"?"block":"none";
   $("tabSeller").style.display=t==="seller"?"block":"none";
+  if(t==="plugins")loadPlugins();
   if(t==="seller")loadSellerBotStatus();
 });
 

@@ -132,6 +132,7 @@ def _fetch_message(client: httpx.Client, headers: dict[str, str], msg_id: str) -
     return {
         "id": raw.get("id"),
         "thread_id": raw.get("threadId"),
+        "internal_date": int(raw.get("internalDate") or 0),
         "subject": hdrs.get("subject", ""),
         "from": hdrs.get("from", ""),
         "to": hdrs.get("to", ""),
@@ -151,7 +152,8 @@ def _search(client: httpx.Client, headers: dict[str, str], query: str, max_resul
     )
     resp.raise_for_status()
     refs = resp.json().get("messages", [])
-    return [_fetch_message(client, headers, item["id"]) for item in refs if item.get("id")]
+    msgs = [_fetch_message(client, headers, item["id"]) for item in refs if item.get("id")]
+    return sorted(msgs, key=lambda m: m.get("internal_date", 0), reverse=True)
 
 
 def _parse_amount(text: str) -> int | None:

@@ -150,3 +150,95 @@ def generate_followup_draft(case: dict[str, Any], escalation_tier: int = 0) -> s
     )
     res = _gemini_generate(prompt, api_key, json_mode=False, temperature=0.2)
     return res[0][:3500] if res else None
+
+
+def _rule_interpret_items(plugin_id: str, raw_payload: dict[str, Any]) -> list[dict[str, Any]]:
+    candidates: list[Any] = []
+    for key in ("messages", "events", "orders", "items", "records", "tasks"):
+        val = raw_payload.get(key)
+        if isinstance(val, list):
+            candidates = val
+            break
+    if not candidates and isinstance(raw_payload, dict) and raw_payload:
+        candidates = [raw_payload]
+
+    out: list[dict[str, Any]] = []
+    for idx, item in enumerate(candidates[:15]):
+        if not isinstance(item, dict):
+            continue
+        title = str(item.get("title") or item.get("subject") or item.get("summary") or f"{plugin_id} item #{idx+1}").strip()[:160]
+        body = str(item.get("body") or item.get("description") or item.get("snippet") or "")
+        analysis = _rule_based_analyze(title, body, str(item.get("snippet") or ""))
+        cat = "appointment" if "calendar" in plugin_id else ("refund" if "refund" in f"{title} {body}".lower() else item.get("category") or "personal")
+        out.append(
+            {
+                "source_ref": str(item.get("id") or f"{plugin_id}-{idx+1}"),
+                "title": title if len(title) >= 3 else f"{plugin_id}: {title}",
+                "category": cat,
+                "merchant": str(item.get("merchant") or item.get("organizer") or item.get("from") or plugin_id),
+                "order_id": item.get("order_id"),
+                "amount": item.get("amount") if isinstance(item.get("amount"), int) else None,
+                "due_at": item.get("due_at") or item.get("start"),
+                "intent": analysis["intent"],
+                "summary": analysis["summary"],
+                "interpreter": "rules",
+            }
+        )
+    return out
+
+
+def interpret_mcp_payload(
+    plugin_id: str,
+    tool_name: str,
+    raw_payload: dict[str, Any],
+) -> dict[str, Any]:
+    """Use Gemini (or deterministic fallback) as universal interpreter for any MCP plugin output."""
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        items = _rule_interpret_items(plugin_id, raw_payload)
+        return {"items": items, "interpreter": "rules"}
+
+    prompt = (
+        f"You are LifeAnchor's universal MCP data interpreter.\n"
+        f"Convert the raw JSON output from MCP plugin '{plugin_id}' (tool '{tool_name}') into normalized responsibility cases.\n"
+        "Preserve most-recent-first order if dates exist. Do NOT invent order IDs, amounts, or dates that are absent.\n"
+        f"Raw MCP output:\n{json.dumps(raw_payload)[:6000]}\n\n"
+        'Return ONLY valid JSON: {"items": [{"source_ref": str, "title": str, "category": "refund"|"appointment"|"application"|"personal", '
+        '"merchant": str, "order_id": str|null, "amount": int|null, "due_at": "YYYY-MM-DD"|null, '
+        f'"intent": one of {list(VALID_INTENTS)}, "summary": str}}]}}'
+    )
+    res = _gemini_generate(prompt, api_key, json_mode=True, temperature=0.1)
+    if not res:
+        return {"items": _rule_interpret_items(plugin_id, raw_payload), "interpreter": "rules"}
+    raw_text, used_model = res
+    try:
+        parsed = json.loads(re.sub(r"^```json|```$", "", raw_text).strip())
+        items = parsed.get("items", [])
+        if not isinstance(items, list):
+            raise ValueError("items must be a list")
+        normalized = []
+        for idx, it in enumerate(items[:15]):
+            if not isinstance(it, dict):
+                continue
+            title = str(it.get("title") or f"{plugin_id} item #{idx+1}").strip()[:160]
+            intent = str(it.get("intent") or "general_update").strip()
+            if intent not in VALID_INTENTS:
+                intent = "general_update"
+            amt = it.get("amount")
+            normalized.append(
+                {
+                    "source_ref": str(it.get("source_ref") or f"{plugin_id}-{idx+1}"),
+                    "title": title if len(title) >= 3 else f"{plugin_id}: {title}",
+                    "category": str(it.get("category") or "personal"),
+                    "merchant": str(it.get("merchant") or plugin_id),
+                    "order_id": str(it["order_id"]) if it.get("order_id") else None,
+                    "amount": int(amt) if isinstance(amt, (int, float)) and not isinstance(amt, bool) else None,
+                    "due_at": str(it["due_at"])[:10] if it.get("due_at") else None,
+                    "intent": intent,
+                    "summary": str(it.get("summary") or title)[:240],
+                    "interpreter": f"gemini:{used_model}",
+                }
+            )
+        return {"items": normalized, "interpreter": f"gemini:{used_model}"}
+    except Exception:
+        return {"items": _rule_interpret_items(plugin_id, raw_payload), "interpreter": "rules"}

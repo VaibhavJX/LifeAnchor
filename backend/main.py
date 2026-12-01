@@ -22,9 +22,14 @@ from .integrations.elevenlabs_client import (
     build_case_summary_text,
     synthesize_voice_summary,
 )
-from .integrations.email_analyzer import analyze_email_meaning, generate_followup_draft
+from .integrations.email_analyzer import (
+    analyze_email_meaning,
+    generate_followup_draft,
+    interpret_mcp_payload,
+)
 from .integrations.n8n_client import N8nNotConfiguredError, trigger_followup_workflow
-from .mcp_bridge import call_mcp
+from .mcp_bridge import call_mcp, list_mcp_tools
+from .mcp_plugins import get_plugin, list_plugins, register_plugin, remove_plugin
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -143,6 +148,23 @@ class SellerBotAutoReplyRequest(BaseModel):
     merchant: str = seller_test_bot.DEFAULT_MERCHANT_NAME
     recipient_override: str | None = None
     dry_run: bool = False
+
+
+class PluginRegisterRequest(BaseModel):
+    id: str = Field(min_length=2, max_length=60, pattern=r"^[a-z0-9_-]+$")
+    name: str = Field(min_length=2, max_length=100)
+    description: str = ""
+    command: str = Field(min_length=1, max_length=300)
+    args: list[str] = Field(default_factory=list)
+    env: dict[str, str] = Field(default_factory=dict)
+    default_tool: str | None = None
+    default_args: dict[str, Any] = Field(default_factory=dict)
+    enabled: bool = True
+
+
+class PluginSyncRequest(BaseModel):
+    tool: str | None = None
+    arguments: dict[str, Any] = Field(default_factory=dict)
 
 
 class Review(BaseModel):
@@ -392,6 +414,7 @@ def discover_from_gmail(item: DiscoverRequest | None = None) -> dict[str, Any]:
 
     created_ids: list[str] = []
     updated_ids: list[str] = []
+    results_chrono: list[dict[str, Any]] = []
     skipped = 0
 
     # Process oldest-first so the earliest email creates the case and newer ones attach as updates
@@ -400,6 +423,16 @@ def discover_from_gmail(item: DiscoverRequest | None = None) -> dict[str, Any]:
         sender_email_key = (msg.get("sender_email") or "").strip().lower()
         if not msg_id or msg_id in seen_msg_ids or (own_email and sender_email_key == own_email):
             skipped += 1
+            results_chrono.append(
+                {
+                    "id": msg_id,
+                    "subject": msg.get("subject", ""),
+                    "merchant": msg.get("merchant", ""),
+                    "date": msg.get("date", ""),
+                    "outcome": "skipped",
+                    "summary": "Already processed or outbound email.",
+                }
+            )
             continue
 
         merchant = (msg.get("merchant") or msg.get("sender_email") or "Unknown sender").strip()
@@ -417,10 +450,24 @@ def discover_from_gmail(item: DiscoverRequest | None = None) -> dict[str, Any]:
             msg["intent"] = analysis["intent"]
             msg["meaning_summary"] = analysis["summary"]
             msg["analyzer"] = analysis["analyzer"]
-            mcp("lifeledger", "record_followup_check", {"case_id": cid, "email": msg})
+            chk = mcp("lifeledger", "record_followup_check", {"case_id": cid, "email": msg})
             if cid not in updated_ids and cid not in created_ids:
                 updated_ids.append(cid)
             seen_msg_ids.add(msg_id)
+            results_chrono.append(
+                {
+                    "id": msg_id,
+                    "case_id": cid,
+                    "subject": msg.get("subject", ""),
+                    "merchant": merchant,
+                    "date": msg.get("date", ""),
+                    "intent": analysis["intent"],
+                    "summary": analysis["summary"],
+                    "analyzer": analysis["analyzer"],
+                    "case_status": chk.get("status"),
+                    "outcome": "updated",
+                }
+            )
             continue
 
         title = (msg.get("subject") or "Email responsibility")[:160]
@@ -461,7 +508,23 @@ def discover_from_gmail(item: DiscoverRequest | None = None) -> dict[str, Any]:
         by_sender[sender_key] = new_case_stub
         if sender_email_key:
             by_sender[sender_email_key] = new_case_stub
+        results_chrono.append(
+            {
+                "id": msg_id,
+                "case_id": cid,
+                "subject": msg.get("subject", ""),
+                "merchant": merchant,
+                "date": msg.get("date", ""),
+                "intent": analysis["intent"],
+                "summary": desc,
+                "analyzer": analysis["analyzer"],
+                "case_status": res.get("status"),
+                "outcome": "created",
+            }
+        )
 
+    # Return most recent first for visible display
+    results_newest_first = list(reversed(results_chrono))
     return {
         "created_count": len(created_ids),
         "updated_count": len(updated_ids),
@@ -470,6 +533,7 @@ def discover_from_gmail(item: DiscoverRequest | None = None) -> dict[str, Any]:
         "updated_case_ids": updated_ids,
         "case_id": (created_ids or updated_ids or [None])[0],
         "scanned": len(messages),
+        "results": results_newest_first,
     }
 
 
@@ -504,9 +568,11 @@ def check_case_updates(item: FollowupCheckRequest) -> dict[str, Any]:
     emails = [e for e in emails if not (own_email and (e.get("sender_email") or "").strip().lower() == own_email)]
 
     if not emails:
-        return mcp("lifeledger", "record_followup_check", {"case_id": item.case_id, "email": None})
+        res_empty = mcp("lifeledger", "record_followup_check", {"case_id": item.case_id, "email": None})
+        return {**res_empty, "inspected_emails": []}
 
     last_res: dict[str, Any] = {}
+    inspected: list[dict[str, Any]] = []
     for email in emails:
         analysis = analyze_email_meaning(
             subject=email.get("subject", ""),
@@ -518,7 +584,19 @@ def check_case_updates(item: FollowupCheckRequest) -> dict[str, Any]:
         email["meaning_summary"] = analysis["summary"]
         email["analyzer"] = analysis["analyzer"]
         last_res = mcp("lifeledger", "record_followup_check", {"case_id": item.case_id, "email": email})
-    return last_res
+        inspected.append(
+            {
+                "id": email.get("id"),
+                "subject": email.get("subject", ""),
+                "date": email.get("date", ""),
+                "order_id": email.get("order_id"),
+                "amount": email.get("amount"),
+                "intent": analysis["intent"],
+                "summary": analysis["summary"],
+                "analyzer": analysis["analyzer"],
+            }
+        )
+    return {**last_res, "inspected_emails": list(reversed(inspected))}
 
 
 @app.get("/api/sla/drift")
@@ -561,13 +639,16 @@ def sla_check(item: SlaCheckRequest) -> dict[str, Any]:
 def draft(item: DraftRequest) -> dict[str, Any]:
     get_settings()  # ensure .env is loaded
     payload = item.model_dump(exclude_none=True)
+    generator = "template"
     if os.environ.get("GEMINI_API_KEY", "").strip():
         case = _find_case(item.case_id)
         tier = item.escalation_tier or 0
         gemini_body = generate_followup_draft(case, escalation_tier=tier)
         if gemini_body:
             payload["body"] = gemini_body
-    return mcp("lifeledger", "prepare_followup_draft", payload)
+            generator = "gemini"
+    res = mcp("lifeledger", "prepare_followup_draft", payload)
+    return {**res, "generator": generator}
 
 
 @app.post("/api/cases/review")
@@ -725,6 +806,139 @@ def seller_bot_auto_reply(item: SellerBotAutoReplyRequest) -> dict[str, Any]:
         raise HTTPException(status_code=502, detail=f"IMAP auto-reply failed: {exc}")
 
     return {"replied_count": replied, "dry_run": item.dry_run}
+
+
+@app.get("/api/plugins")
+def api_list_plugins() -> dict[str, Any]:
+    return {"plugins": list_plugins()}
+
+
+@app.post("/api/plugins")
+def api_register_plugin(item: PluginRegisterRequest) -> dict[str, Any]:
+    try:
+        plugin = register_plugin(item.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"plugin": plugin}
+
+
+@app.delete("/api/plugins/{plugin_id}")
+def api_remove_plugin(plugin_id: str) -> dict[str, Any]:
+    try:
+        removed = remove_plugin(plugin_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if not removed:
+        raise HTTPException(status_code=404, detail=f"Plugin not found: {plugin_id}")
+    return {"removed": True, "plugin_id": plugin_id}
+
+
+@app.get("/api/plugins/{plugin_id}/tools")
+def api_plugin_tools(plugin_id: str) -> dict[str, Any]:
+    plugin = get_plugin(plugin_id)
+    if not plugin:
+        raise HTTPException(status_code=404, detail=f"Plugin not found: {plugin_id}")
+    try:
+        tools = list_mcp_tools(plugin_id)
+        return {"plugin_id": plugin_id, "tools": tools}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/plugins/{plugin_id}/sync")
+def api_sync_plugin(plugin_id: str, item: PluginSyncRequest | None = None) -> dict[str, Any]:
+    get_settings()
+    plugin = get_plugin(plugin_id)
+    if not plugin:
+        raise HTTPException(status_code=404, detail=f"Plugin not found: {plugin_id}")
+    req = item or PluginSyncRequest()
+
+    tool_name = req.tool or plugin.get("default_tool")
+    if not tool_name:
+        try:
+            tools = list_mcp_tools(plugin_id)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        if not tools:
+            raise HTTPException(status_code=400, detail=f"Plugin '{plugin_id}' exposes no MCP tools")
+        tool_name = tools[0]["name"]
+
+    tool_args = {**(plugin.get("default_args") or {}), **(req.arguments or {})}
+    raw_payload = mcp(plugin_id, tool_name, tool_args)
+    interpreted = interpret_mcp_payload(plugin_id, tool_name, raw_payload)
+    items = interpreted.get("items", [])
+
+    existing_cases = mcp("lifeledger", "get_cases").get("cases", [])
+    seen_refs: set[str] = {str(c["source_ref"]) for c in existing_cases if c.get("source_ref")}
+    for c in existing_cases:
+        for ev in c.get("evidence", []):
+            if ev.get("source_ref"):
+                seen_refs.add(str(ev["source_ref"]))
+    by_merchant = {(c.get("merchant") or "").strip().lower(): c for c in existing_cases if c.get("merchant")}
+
+    created_ids: list[str] = []
+    updated_ids: list[str] = []
+    skipped = 0
+    for it in reversed(items):
+        ref = str(it.get("source_ref") or "")
+        if not ref or ref in seen_refs:
+            skipped += 1
+            continue
+        merchant = (it.get("merchant") or plugin_id).strip()
+        mkey = merchant.lower()
+        existing = by_merchant.get(mkey)
+        if existing:
+            cid = existing["id"]
+            mcp(
+                "lifeledger",
+                "record_followup_check",
+                {
+                    "case_id": cid,
+                    "email": {
+                        "id": ref,
+                        "subject": it["title"],
+                        "order_id": it.get("order_id"),
+                        "amount": it.get("amount"),
+                        "intent": it.get("intent"),
+                        "meaning_summary": it.get("summary"),
+                    },
+                },
+            )
+            if cid not in updated_ids and cid not in created_ids:
+                updated_ids.append(cid)
+            seen_refs.add(ref)
+        else:
+            res = mcp(
+                "lifeledger",
+                "create_life_case",
+                {
+                    "title": it["title"],
+                    "category": it.get("category") or "personal",
+                    "description": it.get("summary") or "",
+                    "source_ref": ref,
+                    "source_type": f"MCP:{plugin_id}",
+                    "amount": it.get("amount"),
+                    "order_id": it.get("order_id"),
+                    "merchant": merchant,
+                    "due_at": it.get("due_at"),
+                },
+            )
+            cid = res["case_id"]
+            created_ids.append(cid)
+            seen_refs.add(ref)
+            by_merchant[mkey] = {"id": cid, "title": it["title"], "order_id": it.get("order_id"), "amount": it.get("amount"), "merchant": merchant}
+
+    return {
+        "plugin_id": plugin_id,
+        "tool": tool_name,
+        "interpreter": interpreted.get("interpreter"),
+        "raw_payload": raw_payload,
+        "interpreted_items": items,
+        "created_count": len(created_ids),
+        "updated_count": len(updated_ids),
+        "skipped_count": skipped,
+        "case_id": (created_ids or updated_ids or [None])[0],
+    }
 
 
 @app.get("/")

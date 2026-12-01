@@ -1094,10 +1094,18 @@ Remove-Item Env:LIFEANCHOR_RUN_LIVE_NARRATION
 
 Each live test requires a completed Gemini response and exact validation of the
 returned plan before printing `LIVE_NARRATION_MERCHANT` or `LIVE_NARRATION_BANK`
-using synthetic data. The user's original live run passed both explanations.
-The local draft regression covers the former live draft fixture and asserts that
-no provider call occurs. Draft success is independent of the live explanation
-results. The corrected revision was verified offline in the agent environment.
+using synthetic data.
+
+The user verified the corrected revision (`c9450ed`) in their configured PowerShell
+terminal on 2026-12-01. Both live tests passed in **2.973 seconds** (`OK`):
+
+- `test_live_bank_corroborated_explanation`
+- `test_live_unresolved_merchant_explanation`
+
+Both explanations preserved their simulation disclosures and deterministic ProofGap
+outcomes. The user removed `LIFEANCHOR_RUN_LIVE_NARRATION` after the run.
+The local draft regression covers the former live draft fixture and verifies that
+`249900` INR minor units display as `₹2,499.00` without calling Gemini.
 
 ### Member 3 / Member 4 handoff and Phase 3 boundary
 

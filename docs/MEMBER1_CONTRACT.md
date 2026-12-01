@@ -193,10 +193,9 @@ ungrounded quotes/facts and never let Gemini choose a final ProofGap status.
 
 ## AI/service signatures and confirmation status
 
-The first five signatures below are implemented. Member 3 confirmed the case and
-ProofGap mapping inputs for Phase 3; their adapter is documented in that section.
-The ElevenLabs synthesis signature remains proposed and unimplemented. Async network
-calls fit FastAPI without blocking its event loop.
+The five AI signatures below are implemented. Member 3 confirmed the case and
+ProofGap mapping inputs for Phase 3. Member 3's existing audio route and REST
+service consume the narration helper as described in the Phase 5 section.
 
 ```python
 async def extract_user_intent(prompt: str) -> UserIntentExtraction: ...
@@ -204,7 +203,6 @@ async def extract_email_evidence(email: Mapping[str, object]) -> EmailEvidenceEx
 async def explain_proofgap(case: object, gap_result: object) -> str: ...
 async def draft_support_followup(case: object, missing_gaps: Sequence[str]) -> FollowupDraftOutput: ...
 def generate_case_narration_text(case: object, gap_result: object) -> str: ...
-async def synthesize_case_narration(user_id: str, case_id: str, narration_text: str) -> NarrationAudioResult: ...
 ```
 
 | Callable | Input/output semantics to confirm |
@@ -213,13 +211,11 @@ async def synthesize_case_narration(user_id: str, case_id: str, narration_text: 
 | `extract_email_evidence` | M2 envelope containing raw subject/body plus observed sender metadata. Returns claims only; preserve message ID, source mode and authentication metadata separately. Missing email is a caller-level no-evidence condition, not a synthetic bank claim. |
 | `explain_proofgap` | M3 case + deterministic result; returns a factual two-sentence explanation preserving the supplied decision and uncertainty. Never changes case state. |
 | `draft_support_followup` | M3 case + missing-gap strings; returns proposed subject/body, citing only available ID, amount, currency and date. No send, approval, ledger write or scheduler action. |
-| `generate_case_narration_text` | Same grounded inputs; returns at most about 40 words. Mention next scheduled check only if supplied, not merely because n8n is planned. |
-| `synthesize_case_narration` | Caller-authorized user/case plus narration; returns proposed `NarrationAudioResult` dictionary: `text: str`, `audio_available: bool`, nullable string `audio_url`. Use `eleven_flash_v2_5` after Gate 2, reuse M3's private S3 cache and return a freshly signed MP3 URL. No public bucket or endpoint is created by M1. |
+| `generate_case_narration_text` | Case category and authoritative ProofGap result produce at most 40 words. The text preserves simulation and omits private evidence, exact amounts, identifiers, and schedules. |
 
-Cache key proposal: include authorized user/case scope plus hash of text, voice ID,
-model and output format. Cache MP3 objects, not expiring URLs. M3 must confirm cache
-lookup, upload/sign signatures, ownership checks and URL lifetime (workflow proposes
-15 minutes). Do not invent an S3 helper implementation inside Member 1's files.
+The authenticated audio route reuses Member 3's storage helper. Cache objects are
+scoped to the owner and case. The digest covers text, voice, model, and format.
+Each cache hit can issue a freshly signed MP3 URL with up to 900 seconds of lifetime.
 
 ## Error handling
 
@@ -239,10 +235,10 @@ Never silently fall back to invented evidence, a different currency or a success
 M3 owns HTTP status mapping and retry policy; failed extraction must leave case
 verification unchanged and record a sanitized error.
 
-Voice failure proposal: return `{ "text": "<grounded narration>",
-"audio_available": false, "audio_url": null }` for quota, timeout or cache/provider
-failure, preserving the text. Never return an unusable URL as successful audio.
-No raw email bodies, API keys, OAuth tokens or signed URLs in diagnostic logs.
+Voice errors return HTTP 200 with `audio_available: false`, `text`, the preserved
+verification status and simulation label, and a sanitized `error_code`. Fields
+specific to playable audio are omitted in this shape. Diagnostic logs exclude
+raw email bodies, API keys, OAuth tokens, and signed URLs.
 
 ## Phase 0 dependencies and proposed later environment
 
@@ -1150,8 +1146,37 @@ preserved uncertainty and disclosed simulation. The editable draft for order
 `1042` displayed `₹2,499.00` and the promised date `2026-11-23`. The user
 removed `LIFEANCHOR_RUN_LIVE_INTEGRATION` after the run.
 
-The smoke exercised live Gemini, Member 2's fixture MCP and adapter, and Member
-3's ProofGap engine directly. Full HTTP end-to-end verification still requires
-the shared route to consume the Gmail transport and persist extracted evidence
-and provenance. Gate 1 remains pending deployment verification. Gate 2 remains
-failed until Member 3's backend wiring corrections are independently verified.
+That smoke exercised live Gemini, Member 2's fixture MCP and adapter, and
+Member 3's ProofGap engine directly. The focused retest at Member 3 commit
+`91d8f2a` also passed the full local fixture lifecycle through authenticated
+FastAPI with Gemini responses mocked. The user then ran
+`test_live_fixture_http_creation` with live Gemini in PowerShell. It passed
+1 of 1 tests in 9.401 seconds (`OK`) through the actual case creation route,
+fixture Gmail MCP, and isolated PostgreSQL. PostgreSQL started and stopped
+successfully. The user removed the live flags and test database variables.
+Gate 2 passed for the local fixture-mode HTTP lifecycle. Gate 1 and shared
+deployment verification remain pending.
+
+The promise-date persistence gap was resolved in Member 3 commit `0b7a59d`.
+Grounded dates from matching merchant evidence can fill a missing
+`cases.promised_at`. Rechecks preserve any existing saved date. The order 1042
+HTTP regression checks that the unsent draft includes `promised by 2026-11-23`.
+[Member 3 backend correction and regression](https://github.com/VaibhavJX/LifeAnchor/commit/0b7a59d8134b17342689490a2cded7330808f1f1)
+
+## Phase 5 audio verification
+
+Member 3's authenticated `POST /api/cases/{case_id}/explain-audio` route uses
+`generate_case_narration_text(case, gap_result)` with the saved ProofGap result.
+`VoiceSettings.from_env()` reads `ELEVENLABS_VOICE_ID` and optional
+`ELEVENLABS_MODEL_ID`, which defaults to `eleven_flash_v2_5`. The synchronous
+REST helper `synthesize_narration(text, voice)` uses the existing restricted
+`ELEVENLABS_API_KEY` and returns bounded MP3 bytes. The endpoint sends its
+response text for synthesis on a miss and reuses the private case-scoped S3
+cache on a hit.
+
+The seven statuses passed simulation, stability, privacy and word-limit
+checks. Member 1's internship confirmation wording now uses application
+terminology. The offline HTTP tests exercised cache reuse, invalidation, fresh
+signing, conditional writes, and text fallback. Member 3's recorded live
+ElevenLabs smoke used a local S3 cache. Live AWS verification is pending.
+[Phase 5 results, configuration, and playback contract](MEMBER1_PHASE5_AUDIO.md)

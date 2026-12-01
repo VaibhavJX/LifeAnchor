@@ -471,7 +471,9 @@ def narration_text(case: CaseFacts, gap: GapFacts) -> str:
     elif status == "USER_CONFIRMED_RESOLVED":
         suffix = (" This simulated result cannot close a real case." if gap.simulated is True else
                   " This result cannot close a real case." if gap.real_case_can_close is False else "")
-        text = f"You confirmed the outcome of your {subject} after matching evidence. The case is user-confirmed, not bank-corroborated.{suffix}"
+        distinction = ", not bank-corroborated" if case.category == "refund" else ""
+        text = (f"You confirmed the outcome of your {subject} after matching evidence. "
+                f"The case is user-confirmed{distinction}.{suffix}")
     else:
         text = "This ProofGap status is not supported by the narrator. No outcome is inferred; review the deterministic result and its listed gaps."
     if len(text.split()) > 40:  # Defensive: templates are intentionally well below this cap.

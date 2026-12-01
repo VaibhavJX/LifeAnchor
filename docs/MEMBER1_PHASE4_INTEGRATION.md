@@ -354,12 +354,17 @@ the real implementations.
 | Draft and confirmation | The editable preview included order 1042 and ₹2,499.00. Approval persisted the edited body and returned `sent:false`. Explicit owner confirmation advanced the synthetic case to `USER_CONFIRMED_RESOLVED` with `simulated:true` and `real_case_can_close:false`. A regular manual case refused fixture evidence and fixture receipt confirmation. |
 | Transaction and timeout boundaries | PostgreSQL showed no other active transaction at each instrumented Gemini boundary in the successful HTTP path. The configured workflow timeout is 115 seconds, the AI retry budget remains 47 seconds, and evidence requests run concurrently in a batch of up to five. The narrator is capped by the time remaining. Member 3's stalled-provider test returned 504 without creating a case. This exercises cancellation of an awaited provider call. |
 
-The canonical HTTP persistence path still drops a grounded `promised_date`.
-`backend/main.py`'s `_evidence_row` passes the transaction date through but
-omits the promise date, so the HTTP case has no `promised_at` and the draft
-conservatively omits it. The earlier component smoke displayed 2026-11-23 from
-the fixture. Member 3 owns the narrow persistence handoff if the date is needed
-in the HTTP preview. Member 1's extraction and rendering already support it.
+**Promise-date persistence — resolved on `member-3`.** The pinned retest
+at `91d8f2a` found that the HTTP route dropped a grounded `promised_date`.
+Member 3's follow-up commit carries the date into LifeLedger, which fills an
+empty `cases.promised_at` only when matched merchant evidence supplies one
+unambiguous date for the case. Rechecks preserve an existing saved date.
+The order 1042 HTTP regression checks the persisted date and the unsent draft
+wording `promised by 2026-11-23`. A LifeLedger regression covers order mismatch,
+conflicting dates, backfill, and preservation. Member 1 reviewed the pushed
+implementation and assertions. Member 3 reported 207 offline passes and six
+opt-in skips for that revision. [Promise-date fix and regressions](https://github.com/VaibhavJX/LifeAnchor/commit/0b7a59d8134b17342689490a2cded7330808f1f1)
+
 Also, the HTTP `integrations.explanation` source labels the Member 1 path
 even when it returns local fallback. The live smoke checks the actual provider
 plan directly.
@@ -388,9 +393,13 @@ requirements.
   lifecycle passed with the Gemini boundary mocked. Evidence came through the
   real adapter, persisted provenance drove deterministic ProofGap, the same-
   amount bank credit did not resolve the case, and editable drafts stayed
-  unsent. Shared deployment verification and the live Gemini HTTP smoke are
-  pending. The previous 5.133-second live Gemini component result remains valid
-  for the component workflow.
+  unsent. The user subsequently ran `test_live_fixture_http_creation` in their
+  configured PowerShell session. The authenticated case creation smoke with
+  real Gemini, fixture Gmail and isolated PostgreSQL passed 1 of 1 tests in
+  9.401 seconds (`OK`). The cluster started and stopped successfully. The user
+  cleared the live flags and test database variables. The earlier 5.133-second
+  live component smoke remains a separate result. Shared deployment
+  verification remains pending.
 
 ### Run the live Gemini HTTP smoke
 

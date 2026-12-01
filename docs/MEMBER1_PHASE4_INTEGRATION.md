@@ -1,0 +1,278 @@
+# Member 1 Phase 4 integration audit
+
+Audit date 2026-12-01. Gmail operations used synthetic fixtures. OAuth coverage
+used fake credentials and mocked HTTP. PostgreSQL ran in a fresh loopback-only
+cluster under the ignored local environment.
+
+## Fetched revisions
+
+| Remote branch | Audited revision | Difference from dev |
+| --- | --- | --- |
+| feat/m1-gemini-voice | dbbe7a8fed4ba0db61f74ca2a96143cd59d45bc7 | Phase 0 through Phase 3, including local currency rendering and live verification record |
+| feat/m2-gmail-qa | 8e2ccb3acfbbf4941921928d18e6a981524af7f0 | Canonical JSON-RPC Gmail tools, fixtures, OAuth guards, bridge allowlist and adapter |
+| member-3 | 950d6e05607b3ccd9cb6c1efa5e85a9181a11556 | Authenticated FastAPI, PostgreSQL LifeLedger, deterministic ProofGap and scheduled follow-up processing. Its AI directory matches Member 1 at 85af51d. |
+| dev | 0399a086ae768b99839cec83d75c1b67a3dad8a6 | Common integration base |
+| main | 53cee470bcbc074bc52fcabffd6efb06735bfa8b | Separate release implementation with gmail_read, deployment, n8n and voice work |
+
+Member 2 and Member 3 ran in detached worktrees pinned to those commits. The
+audit imported the real teammate modules or started their real MCP subprocesses.
+No team source files were edited and no integration branch was published. The
+manual component and HTTP tests run separately so each test exposes its actual
+network, storage and provider boundaries. The workflow PDFs define the two
+gates. The details below reflect the checked-out code and observed test outcomes.
+
+## Compatibility and manual workflow
+
+| Step | Observed outcome |
+| --- | --- |
+| Intent from “Track my ₹2,499 headphone refund” | Member 1 parses a grounded mocked provider response as a refund for exactly 2499 and no order. Member 3 awaits the real Member 1 client with a mocked provider. The HTTP route persists 249900 INR minor units and remains `INSUFFICIENT_EVIDENCE` without Gmail calls. |
+| Query and lookup | Member 1 validates safe, grounded search terms. Member 3 uses a separate validated order anchor and builds a capped query. The component test searches the fixture mailbox using the grounded textual query. For an anchored API scenario, append `for order #1042` or use an authorized saved case. The live component smoke searches a fixed synthetic anchor. |
+| Gmail → nine-field envelope | Actual Member 2 `search_emails`/`get_email_details` aliases and canonical fixture data returned `mail-return-1042`. Both adapter functions produced the expected email, and `prepare_email` accepted it. Edge cases fail the contract below. |
+| Extraction and provenance | The component test runs real Member 1 schema and quote/role validation with mocked Gemini, including the return fixture's amount, order and promised date. `get_email_provenance` retains message ID, source mode, From, domain, date and null authentication separately. Member 3's manual routes use fixture claims even when `LIFEANCHOR_EVIDENCE_MODE=gemini`. Its scheduler alone calls `_extract_fixture_claim(..., "gemini")`. |
+| Decision and storage | The real Member 3 engine consumed claims in the component suite. Member 3's native HTTP path exercised its own fixture MCP server, LifeLedger over stdio and migrated PostgreSQL. Its actual `case` and `proofgap` payloads have the required keys. The route currently persists source IDs, source mode and selected evidence fields. Full Member 1 provenance handoff is unwired. |
+| Narration and draft | The Member 1 narrator accepts Member 3's actual ProofGap result object or serialized API object. Member 1's local draft accepts the API case, renders `₹2,499.00`, and the actual approval API persists the supplied `draft_text` with `sent:false`. Member 3's default routes still use their own explanation and draft templates. |
+| Combined API compatibility | Routing the real Member 2 Gmail transport through the Member 3 HTTP path produced `500 internal_error` for the UUID actor argument, `502 gmail_invalid_output` at raw search mode validation after converting the actor to a string, and `502 gmail_invalid_output` at detail validation after also applying Member 2's adapter. None of these paths wrote a case. |
+
+The accepted fixture matches all nine supplied fields at the adapter boundary.
+Its fields are
+`message_id, from, sender_domain, subject, date, snippet, body, authentication_results, source_mode`.
+Both adapter functions preserve missing authentication as null. Member 2's
+mocked OAuth tests also exercise raw header forwarding when present. A reported
+header remains an observation and confers no ProofGap authentication authority.
+Member 1 requires at least a nonblank subject or body, even when the snippet has
+content. All three text fields must be strings.
+
+### Failing Gmail inputs
+
+The four expected failures in `CrossMemberTests` are explicit contract violations
+at the pinned revision. When the upstream fixes land, remove the corresponding
+`expectedFailure` annotations after those tests report unexpected success.
+
+| Input relative to the actual fixture | Actual result | Required behavior |
+| --- | --- | --- |
+| `subject=None, snippet=""` with valid body, or `body=None, body_text=""` with valid subject | `to_gemini_email_envelope` emits null text and strict envelope validation rejects it | Emit empty strings for missing optional text. Reject a record with both subject and body blank. |
+| `source_mode="live_gmail", simulated=True` | Emits `live_gmail` | Reject the conflict before projecting away `simulated`. |
+| `source_mode="live", simulated=True` | Emits `fixture_demo` | Reject the contradictory input. |
+| Fixture wrapper with `message.source_mode="live", message.simulated=False` | Outer `fixture_demo` and inner `live_gmail` both accepted | Validate agreement for every message in search, detail and thread responses. |
+
+### Data, time and provider boundaries
+
+- `normalize_money(Decimal("2499.00"), "INR")` returns 249900. The case and
+  evidence columns store integer minor units. The renderer uses exact Decimal
+  and the currency scale. `Decimal("2499.001")` is rejected by normalization.
+  `prompt_money` omits unsupported or ambiguous monetary candidates. The
+  evidence adapter rejects a claim whose named currency and precision cannot
+  be normalized.
+- `create_case` awaits intent before the threaded Gmail and persistence path.
+  The scheduler calls `asyncio.run(extract_email_evidence(...))` in its worker
+  thread after the claim transaction exits. `require_user` and MCP calls
+  complete their transactions separately. Schedule processing revalidates
+  leases when writing results. A future async API route should await extraction
+  and explanation outside the persistence transaction.
+- Gemini uses 15 seconds per attempt and 47 seconds per call with retries.
+  The separate MCP subprocess timeout is 15 seconds. A search plus five reads
+  plus five evidence calls can spend up to 325 seconds before DB/log overhead.
+  The scheduler lease is 10 minutes per job. Deployment request budgets for a
+  serial batch or for an AI-wired manual route still need a measured limit.
+- The API compatibility suite sends malformed and unavailable Gemini results
+  through the real intent client with a mocked SDK boundary. It observes
+  sanitized 502 and 503 responses and no extra written cases. Member 3 has
+  corresponding sanitized evidence error mappings in the scheduled path.
+
+## Scenarios and verification coverage
+
+| Scenario | Result from actual deterministic ProofGap |
+| --- | --- |
+| Member 2 return fixture | RETURN_ACKNOWLEDGED |
+| Member 2 merchant issuance fixture | CLAIMED_PROCESSING |
+| No evidence | INSUFFICIENT_EVIDENCE |
+| Member 2 wrong order | REJECTED_MATCH |
+| Member 2 wrong amount | DISCREPANCY_FLAGGED |
+| Controlled bank fixture with independent reference, matching date, amount and trusted fixture authentication | CREDIT_CORROBORATED, simulated only |
+| Controlled merchant evidence and explicit authenticated synthetic owner confirmation | USER_CONFIRMED_RESOLVED, simulated only |
+| Member 2 `mail-1042-bank-credit` | INSUFFICIENT_EVIDENCE. It has no independent transaction reference or Authentication-Results. `Reference: Order #1042` is an order label. |
+| Same amount with a different independent transfer reference | REJECTED_MATCH |
+| Matching reference with missing authentication | INSUFFICIENT_EVIDENCE |
+| Conflicting provenance | REJECTED_MATCH for a foreign source cohort and DISCREPANCY_FLAGGED for conflicting records with the same source ID |
+
+The controlled corroboration case uses explicit test-harness authority from
+Member 3's engine. It does not augment the actual Gmail fixture with invented
+authentication. The combined tests reproduce a Member 1 grounding bug where
+`Reference: Order #1042` let the model cite `Order` as `txn_ref`. Member 1 now
+rejects that claim while preserving actual transaction references. Every simulated
+result is checked for `real_case_can_close=false`. Other cases cover an injected
+instruction in a copied fixture, invalid Gemini JSON, provider unavailable and
+an internship update supplied through the real adapter with synthetic input.
+Member 2's checked-in fixture corpus lacks an internship message. The internship
+case produces an editable interview inquiry and remains outside refund verification.
+
+## Test results
+
+| Run | Discovered | Passed | Failed or errored | Expected failures | Skipped |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Member 1 regression with both team worktrees | 167 | 153 | 0 | 4 | 10 |
+| Member 1 HTTP compatibility in Member 3 worktree | 3 | 3 | 0 | 0 | 0 |
+| Member 2 shared suite as checked in on Windows | 49 | 48 | 1 | 0 | 0 |
+| Member 2 rerun retaining SYSTEMROOT in the mocked environment | 49 | 49 | 0 | 0 | 0 |
+| Member 3 shared suite on the isolated lifeanchor_test database | 147 | 142 | 1 | 0 | 4 |
+| Phase 4 live Gemini component smoke | 1 | 0 | 0 | 0 | 1 |
+
+Member 1's 153 passes include all 142 Phase 3 offline passes, a new grounding
+regression and ten cross-module passes. Seven of the skips are opt-in live tests
+and three are the HTTP compatibility cases run separately. The Phase 4 live row
+is the live skip already included in the Member 1 row. The Member 2 rerun is the
+same suite with a runtime-only test setup adjustment.
+
+Member 3's shared `test_order_1042_manual_gate` passed in the initial run and
+failed in the final run because the manual evidence check returned
+`DISCREPANCY_FLAGGED` where the test expected `CLAIMED_PROCESSING`. The dedicated
+HTTP suite also saw one initial `DISCREPANCY_FLAGGED` on creation where it expected
+`RETURN_ACKNOWLEDGED`, then passed all three cases on rerun. The suite still
+requires the intended statuses. The initial shared run's distinct health test
+failure was a hard-coded database-name expectation. Using a fresh database
+called `lifeanchor_test` cleared it. Five standalone create/check repeats all
+returned the expected statuses. The cause of the intermittent discrepancy has
+yet to be confirmed.
+
+## Gate 1 readiness
+
+| Condition | Status | Evidence |
+| --- | --- | --- |
+| Unauthorized requests rejected | PASS locally | Member 3 real protected routes reject unauthenticated requests with 401. |
+| User-to-case ownership isolation | PASS locally | Member 3 cross-user HTTP checks return 403 and PostgreSQL composite foreign keys prevent cross-owner evidence. |
+| Gmail mailbox owner binding | PENDING for combined flow | Member 2 mocked HTTP verifies actor and mailbox profile checks. Member 3 currently fails closed before live access and passes a UUID where Member 2 expects a string. |
+| PostgreSQL persistence across app restarts | PASS locally | Member 3's shared restart test uses actual Uvicorn restarts and an isolated PostgreSQL database. AWS RDS persistence remains pending. |
+| Read-only OAuth scope enforcement | PENDING for deployment | Member 2 verifies the tokeninfo path with mocked OAuth and denies write tools in its real bridge. Verify the actual dedicated account grant with the team. |
+| Secrets kept server-side | PENDING for combined deployment | No secrets were sent through test payloads. Member 2 fixture bridge strips secret environment variables. Member 3's bridge inherits the parent environment except JWT and service tokens. Review child env allowlists so Gmail receives only Gmail requirements and LifeLedger retains its authorized DB configuration. |
+
+**Gate 1 is PENDING.** Local evidence and mocked OAuth checks support individual
+controls. Shared deployment, RDS and the actual OAuth grant still require team
+verification.
+
+## Gate 2 readiness
+
+| Required condition | Status | Evidence |
+| --- | --- | --- |
+| Correct intent extraction | PASS locally | Actual Member 1 grounding and Member 3 HTTP integration exercised with a mocked provider. Previous live intent passed. |
+| Actual Gmail adapter compatibility | FAIL | Canonical fixture passes in isolation. Optional text, conflicting simulation flags, actor type and nested detail transport break the shared contract. |
+| Correct evidence extraction | FAIL for manual API | Mocked provider boundary passes component checks. Manual routes still use fixture claims without the Member 1 extraction call. |
+| No false completions | PASS for exercised cases | Wrong order/amount, same-amount unrelated credit, unproven bank fixture, malformed output and provider failure remain open or fail closed. The combined Gmail path cannot complete. |
+| Deterministic verification outcomes | PASS for all seven engine outcomes | Controlled bank and explicit user confirmation demonstrate the distinct resolved labels. The native HTTP lifecycle has an intermittent discrepancy documented above. |
+| Correct simulation labels | FAIL for adapter edge cases | Real fixture flow and all engine cases tested retain simulation. The adapter accepts contradictory source flags. |
+| Accurate explanations | PASS for the Member 1 consumer | Result object/JSON adapters preserve decisions and simulation. The shared manual route still exposes Member 3's template. |
+| Editable unsent drafts | PASS locally | Member 1 draft body persisted through the real API with exact currency and `sent:false`. |
+| Provenance retained | FAIL for complete shared path | Provenance capture works in the component flow. Raw adapter values and provenance are not yet delivered consistently through Member 3's manual API and storage. |
+
+**Gate 2 is FAIL for the pinned combined implementation.** A local fixture flow
+and a passing engine result do not establish shared manual readiness. Phase 4
+ends at the audit, regression coverage and handoffs.
+
+## Handoffs to send
+
+**Member 2.** In `backend/gmail_contract.py`, please update
+`GeminiEmailEnvelope`, `to_gemini_email_envelope`, `to_gemini_source_mode` and
+`adapt_gmail_result_for_gemini`. Emit string subject/snippet/body, validate
+nonempty subject or body, and reject explicit or wrapper/inner conflicts between
+source mode and `simulated` before projection. Keep absent authentication as
+null and retained headers as observed metadata. The four expected failures in
+`CrossMemberTests` give the exact reproductions. `mail-1042-bank-credit` has an
+order label only. If the demo needs corroboration, coordinate a separate
+controlled fixture with Member 3 for the independent transfer reference, trusted
+fixture authentication and receipt/date window. The Windows-only shared test
+failure in `tests/test_gmail_live.py::test_gmail_server_execute_dispatches_to_live_client_with_actor_meta_and_aliases`
+clears `SYSTEMROOT` before constructing the SSL client. Retaining the Windows
+runtime variable fixes the isolated test, and the HTTP provider stays mocked.
+
+**Member 3.** In `backend/main.py::_fixture_mail`, `_collect_fixture_evidence`
+and `_extract_fixture_claim`, pass `str(user_id)` in bridge metadata, explicitly
+validate and unwrap Member 2's `get_message` result, and pass the strict envelope
+to `get_email_provenance` and `extract_email_evidence`. Preserve ownership and
+PostgreSQL LifeLedger in `backend/mcp_bridge.py`; scope subprocess env and map the
+different bridge errors to sanitized responses. Wire deliberate evidence mode
+into manual creation/check, use the saved or explicitly confirmed order anchor,
+and preserve trusted provenance separately from extracted claims. Await AI
+outside transactions and implement a request-level timeout that fits configured
+caps and retries. Wire `explain_proofgap` into workflow responses and support
+Member 1's subject/body draft preview through `create_approval`.
+`Member3ApiTests.test_actual_m2_stdio_shapes_fail_closed_at_m3_manual_route`
+reproduces the 500/502/502 sequence with zero case creation.
+Please also instrument `tests/test_manual_workflow.py::test_order_1042_manual_gate`
+to capture the failing `proofgap.reasons`. In `lifeledger.py::_fixture_proof`,
+compare the database-created observation time and application evaluation time
+if the reason is `observation_time_conflict`. Keep ProofGap's time validation.
+
+**Member 4.** In `frontend/index.html`, render the exact ProofGap status, case status, source mode,
+simulation, `real_case_can_close`, matched/rejected references and uncertainty
+according to Member 3's payload. Continue the local fixture demo with an explicit
+order #1042 and an editable draft displaying `sent:false`. Leave bank fixture
+receipt unresolved when independent linkage or authentication is unavailable.
+The phased gate results above govern shared demo readiness.
+
+## Reproduction
+
+Use detached worktrees at the audited M2 and M3 revisions. Set the variables to
+the two actual checkout paths. On this audit host they are as shown below.
+
+```powershell
+Set-Location 'C:\Users\admin\Documents\LifeAnchor'
+$env:LIFEANCHOR_PHASE4_M2_ROOT = 'C:\Users\admin\.codex\worktrees\lifeanchor-phase4-member2\LifeAnchor'
+$env:LIFEANCHOR_PHASE4_M3_ROOT = 'C:\Users\admin\.codex\worktrees\lifeanchor-phase4-member3\LifeAnchor'
+.venv/Scripts/python.exe -m unittest discover -s tests -p test_member1_integration.py -v
+```
+
+For the full Member 1 regression run, use the isolated SQLite harness in
+[MEMBER1_CONTRACT.md](MEMBER1_CONTRACT.md) with the same two worktree paths.
+For Member 2, run its shared suite from its worktree with an explicit disposable
+`LIFEANCHOR_DB`, `LIFEANCHOR_GMAIL_MODE=fixture`, and `PYTHONUTF8=1`. Its stock
+suite on this Windows runtime reports one SSL initialization error. The audit
+reran it with a test-only wrapper retaining the real `SYSTEMROOT` when
+`test_gmail_live._mock_env` builds its mocked environment.
+
+For the Member 3 HTTP suite, first start a fresh loopback PostgreSQL cluster
+and create the empty `lifeanchor_test` database. The audit used port 55479,
+PostgreSQL 17.12, and a separate venv installed from Member 3's requirements.
+Run the migrations and both suites against that dedicated database.
+
+```powershell
+$member1Root = 'C:\Users\admin\Documents\LifeAnchor'
+$phase4Python = Join-Path $member1Root '.venv\phase4\Scripts\python.exe'
+$env:APP_ENV = 'test'
+$env:TEST_DATABASE_URL = 'postgresql+psycopg://postgres@127.0.0.1:55479/lifeanchor_test'
+$env:DATABASE_URL = $env:TEST_DATABASE_URL
+$env:GMAIL_MODE = 'demo'
+$env:PYTHONUTF8 = '1'
+Push-Location $env:LIFEANCHOR_PHASE4_M3_ROOT
+try {
+    & $phase4Python -m alembic upgrade head
+    if ($LASTEXITCODE -ne 0) { throw 'Test database migration failed' }
+    $env:LIFEANCHOR_PHASE4_M3_API = '1'
+    & $phase4Python -m unittest discover -s (Join-Path $member1Root 'tests') -p test_member1_backend_compat.py -v
+    & $phase4Python -m unittest discover -s tests -v
+} finally {
+    Remove-Item Env:LIFEANCHOR_PHASE4_M3_API -ErrorAction SilentlyContinue
+    Pop-Location
+}
+```
+
+For the live component smoke, use the PowerShell session that already has
+`GEMINI_API_KEY` and `GEMINI_MODEL`. Set the two worktree paths above. This uses
+actual Member 2 fixture JSON-RPC and adapter output, real Gemini intent and email
+extraction, actual Member 3 ProofGap and Member 1 explanation and local draft.
+The test requires exact plan validation to distinguish an explanation provider
+success from a local fallback. Three provider operations use the existing bounded
+retry budget. There is no database requirement for this smoke.
+
+```powershell
+$env:LIFEANCHOR_RUN_LIVE_INTEGRATION = '1'
+try {
+    .venv/Scripts/python.exe -m unittest discover -s tests -p test_member1_integration.py -k test_live_phase4_fixture_workflow -v
+} finally {
+    Remove-Item Env:LIFEANCHOR_RUN_LIVE_INTEGRATION
+}
+```
+
+This is a live Gemini component smoke with synthetic Gmail and no persistence.
+The API suite above supplies the evidence for HTTP and storage behavior. The
+agent environment lacks Gemini session credentials, so the Phase 4 live test
+remains pending. Previous phase live checks are recorded separately in the
+Member 1 contract.

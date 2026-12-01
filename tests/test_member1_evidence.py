@@ -111,6 +111,15 @@ class Member1EvidenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.amount, Decimal("2499.00"))
         self.assertNotIn("status", result.model_dump())
 
+    async def test_order_label_inside_generic_reference_is_not_a_transaction_reference(self):
+        body = "Bank alert: credited INR 2499. Reference: Order #1042."
+        self.generate.return_value = response(evidence(
+            email_type="bank_credit_alert", order_id="1042", amount="2499", txn_ref="Order",
+            event_date=None, evidence_quote=body,
+        ))
+        with self.assertRaises(ai.AIOutputValidationError):
+            await ai.extract_email_evidence(envelope(body))
+
     async def test_bank_credit_with_transaction_reference(self):
         self.generate.return_value = response(evidence(email_type="bank_credit_alert", order_id=None,
             txn_ref="UTR-7788", evidence_quote=BANK_BODY))

@@ -178,7 +178,7 @@ Resources:
       DBSubnetGroupName: !Ref DBSubnetGroup
       VPCSecurityGroups:
         - !Ref DBSecurityGroup
-      BackupRetentionPeriod: 7
+      BackupRetentionPeriod: 1
 
   TaskExecutionRole:
     Type: AWS::IAM::Role

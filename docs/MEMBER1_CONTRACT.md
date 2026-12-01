@@ -1,7 +1,51 @@
-# Member 1 integration contract through Phase 4
+# Member 1 integration contract through Phase 7
 
 Prepared 2026-12-01 for WHACKIEST 2026 Round 2. Owner: Member 1, Gemini AI and
 ElevenLabs Voice Lead. Branch: `feat/m1-gemini-voice`; integration base: `dev`.
+
+## Phase 7 current release handoff
+
+December 1, 2026: the frozen Member 1 baseline is `65db6fa`, Member 2 is
+`52da139`, Member 3 is `0b7a59d`, and the user-designated Member 4 frontend/n8n
+reference is main at `94cceab`. There is no separately confirmed Member 4 branch.
+The current main UI and n8n example do not yet implement Member 3's authenticated
+case, audio and scheduler contracts. No shared source or workflow was changed.
+
+The six current Member 1 interfaces are `extract_user_intent`,
+`extract_email_evidence`, `get_email_provenance`,
+`explain_proofgap(case, gap_result, *, use_provider=True)`,
+`draft_support_followup(case, missing_gaps)`, and
+`generate_case_narration_text(case, gap_result)`. The extraction schemas, exact
+Decimal/string money, nine-field envelope, separate provenance and authoritative
+ProofGap status remain unchanged. Drafts render locally with no provider call;
+the optional narration plan cannot alter the locally rendered explanation.
+The existing Member 3 speech and storage services are reused.
+
+Final Phase 7 scope passed **243 distinct tests**: 169 Member 1 offline/component,
+64 shared backend/database, and ten dedicated HTTP/audio tests. Default Member 1
+discovery was 188 tests with 19 skips; ten of those ran separately, leaving nine
+opt-in live tests unrun. The first combined command had three HTTP class setup
+errors because their safety guard required a different disposable database.
+The dedicated rerun passed after selecting that database, without changing the
+guard or application. No new paid provider calls were made. Dependency compatibility
+passed; the Phase 6 zero-advisory result remains historical for the same installed
+environment. Historical live Gemini timings and Member 3's live synthesis report
+are preserved in the phase reports, not represented as fresh Phase 7 runs.
+
+**Gate 1 remains pending. Gate 2 passes for the local fixture HTTP lifecycle.**
+Branch resolution, main frontend/n8n adaptation, a real CI run, deployment/migration
+wiring and shared cloud/security checks remain release prerequisites. A proposed
+CI-only YAML is documented for Member 3 approval; it is not installed or executed
+on GitHub Actions. No AWS deployment or release merge was triggered.
+
+- [Phase 7 release baseline, merge conflicts, CI proposal, tests and owner handoffs](MEMBER1_PHASE7_RELEASE.md)
+- [Jury speeches, architecture, exact interfaces, demo/fallbacks, questions and README proposal](MEMBER1_JURY_GUIDE.md)
+
+## Historical phase records
+
+The sections below preserve their original audit dates, proposals and stopping
+boundaries. Later phase sections and the current Phase 7 overview supersede
+older provisional or unimplemented descriptions.
 
 ## Status and authority
 

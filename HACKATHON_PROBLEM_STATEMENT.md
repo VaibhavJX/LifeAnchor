@@ -1,0 +1,1 @@
+LifeAnchor helps people follow through on responsibilities by linking each original promise to evidence of completion. The Python/FastAPI web application supports case management, a persistent LifeLedger MCP service, optional read-only Gmail workflows, voice summaries, and n8n automations. Production can use PostgreSQL, with SQLite for local development.

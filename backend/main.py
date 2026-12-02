@@ -26,6 +26,7 @@ from .integrations.email_analyzer import (
     analyze_email_meaning,
     generate_followup_draft,
     interpret_mcp_payload,
+    llm_is_configured,
 )
 from .integrations.n8n_client import N8nNotConfiguredError, trigger_followup_workflow
 from .mcp_bridge import call_mcp, list_mcp_tools
@@ -335,6 +336,7 @@ def observability_health() -> dict[str, Any]:
             "gmail": integration_configured(settings.gmail_live_configured),
             "google_calendar": integration_configured(settings.google_calendar_configured),
             "gemini": integration_configured(bool(os.environ.get("GEMINI_API_KEY", "").strip())),
+            "llm": integration_configured(llm_is_configured()),
             "elevenlabs": integration_configured(settings.elevenlabs_enabled),
             "n8n": integration_configured(settings.n8n_enabled),
         },
@@ -736,13 +738,13 @@ def draft(item: DraftRequest) -> dict[str, Any]:
     get_settings()  # ensure .env is loaded
     payload = item.model_dump(exclude_none=True)
     generator = "template"
-    if os.environ.get("GEMINI_API_KEY", "").strip():
+    if llm_is_configured():
         case = _find_case(item.case_id)
         tier = item.escalation_tier or 0
-        gemini_body = generate_followup_draft(case, escalation_tier=tier)
-        if gemini_body:
-            payload["body"] = gemini_body
-            generator = "gemini"
+        llm_body = generate_followup_draft(case, escalation_tier=tier)
+        if llm_body:
+            payload["body"] = llm_body
+            generator = "openai_compat" if os.environ.get("LLM_BASE_URL", "").strip() and os.environ.get("LLM_PROVIDER", "auto").strip().lower() != "gemini" else "gemini"
     res = mcp("lifeledger", "prepare_followup_draft", payload)
     return {**res, "generator": generator}
 

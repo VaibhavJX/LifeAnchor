@@ -3,7 +3,7 @@ Description: >
   LifeAnchor single-Region AWS deployment on Amazon ECS Fargate with an
   Application Load Balancer, Amazon ECR repository, CloudWatch Logs, and
   optional AWS Secrets Manager references for Gmail read-only MCP, ElevenLabs,
-  and n8n.
+  n8n, Gemini and observability access.
 
 Parameters:
   VpcId:
@@ -53,12 +53,35 @@ Parameters:
     Type: String
     Default: ""
     Description: Optional Secrets Manager ARN containing N8N_API_KEY and N8N_WEBHOOK_SECRET JSON keys.
+  GeminiSecretArn:
+    Type: String
+    Default: ""
+    Description: Optional Secrets Manager ARN containing GEMINI_API_KEY JSON key.
+  SellerBotSecretArn:
+    Type: String
+    Default: ""
+    Description: Optional Secrets Manager ARN containing SELLER_EMAIL, SELLER_APP_PASSWORD, TEST_RECIPIENT_EMAIL JSON keys.
+  ObservabilitySecretArn:
+    Type: String
+    Default: ""
+    Description: Optional Secrets Manager ARN containing OBSERVABILITY_TOKEN JSON key.
+  EnableCloudFront:
+    Type: String
+    Default: "false"
+    AllowedValues:
+      - "true"
+      - "false"
+    Description: Set true (requires cloudfront:* IAM permissions) to front the ALB with an HTTPS CloudFront distribution.
 
 Conditions:
   HasGmailSecret: !Not [!Equals [!Ref GmailSecretArn, ""]]
   HasElevenLabsSecret: !Not [!Equals [!Ref ElevenLabsSecretArn, ""]]
   HasN8nSecret: !Not [!Equals [!Ref N8nSecretArn, ""]]
+  HasGeminiSecret: !Not [!Equals [!Ref GeminiSecretArn, ""]]
+  HasSellerBotSecret: !Not [!Equals [!Ref SellerBotSecretArn, ""]]
+  HasObservabilitySecret: !Not [!Equals [!Ref ObservabilitySecretArn, ""]]
   HasCustomRedirectUri: !Not [!Equals [!Ref GmailRedirectUri, ""]]
+  UseCloudFront: !Equals [!Ref EnableCloudFront, "true"]
 
 Resources:
   ECRRepository:
@@ -178,7 +201,7 @@ Resources:
       DBSubnetGroupName: !Ref DBSubnetGroup
       VPCSecurityGroups:
         - !Ref DBSecurityGroup
-      BackupRetentionPeriod: 7
+      BackupRetentionPeriod: 1
 
   TaskExecutionRole:
     Type: AWS::IAM::Role
@@ -230,6 +253,36 @@ Resources:
                   Action: secretsmanager:GetSecretValue
                   Resource: !Ref N8nSecretArn
           - !Ref AWS::NoValue
+        - !If
+          - HasGeminiSecret
+          - PolicyName: ReadGeminiSecret
+            PolicyDocument:
+              Version: "2012-10-17"
+              Statement:
+                - Effect: Allow
+                  Action: secretsmanager:GetSecretValue
+                  Resource: !Ref GeminiSecretArn
+          - !Ref AWS::NoValue
+        - !If
+          - HasSellerBotSecret
+          - PolicyName: ReadSellerBotSecret
+            PolicyDocument:
+              Version: "2012-10-17"
+              Statement:
+                - Effect: Allow
+                  Action: secretsmanager:GetSecretValue
+                  Resource: !Ref SellerBotSecretArn
+          - !Ref AWS::NoValue
+        - !If
+          - HasObservabilitySecret
+          - PolicyName: ReadObservabilitySecret
+            PolicyDocument:
+              Version: "2012-10-17"
+              Statement:
+                - Effect: Allow
+                  Action: secretsmanager:GetSecretValue
+                  Resource: !Ref ObservabilitySecretArn
+          - !Ref AWS::NoValue
 
   TaskRole:
     Type: AWS::IAM::Role
@@ -280,6 +333,41 @@ Resources:
         - Type: forward
           TargetGroupArn: !Ref TargetGroup
 
+  CloudFrontDistribution:
+    Type: AWS::CloudFront::Distribution
+    Condition: UseCloudFront
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        Comment: !Sub "${AWS::StackName} HTTPS frontend for ALB"
+        PriceClass: PriceClass_All
+        Origins:
+          - Id: LifeAnchorALB
+            DomainName: !GetAtt LoadBalancer.DNSName
+            CustomOriginConfig:
+              HTTPPort: 80
+              OriginProtocolPolicy: http-only
+        DefaultCacheBehavior:
+          TargetOriginId: LifeAnchorALB
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods:
+            - GET
+            - HEAD
+            - OPTIONS
+            - PUT
+            - PATCH
+            - POST
+            - DELETE
+          CachedMethods:
+            - GET
+            - HEAD
+          # AWS Managed CachingDisabled + AllViewer so API calls and OAuth callbacks pass through intact
+          CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+          OriginRequestPolicyId: 216adef6-5c7f-47e4-b989-5492eafa07d3
+          Compress: true
+        ViewerCertificate:
+          CloudFrontDefaultCertificate: true
+
   TaskDefinition:
     Type: AWS::ECS::TaskDefinition
     Properties:
@@ -311,7 +399,10 @@ Resources:
               Value: !If
                 - HasCustomRedirectUri
                 - !Ref GmailRedirectUri
-                - !Sub "http://${LoadBalancer.DNSName}/api/auth/gmail/callback"
+                - !If
+                  - UseCloudFront
+                  - !Sub "https://${CloudFrontDistribution.DomainName}/api/auth/gmail/callback"
+                  - !Sub "http://${LoadBalancer.DNSName}/api/auth/gmail/callback"
             - Name: N8N_WEBHOOK_URL
               Value: !Ref N8nWebhookUrl
           Secrets:
@@ -349,6 +440,32 @@ Resources:
               - Name: N8N_WEBHOOK_SECRET
                 ValueFrom: !Sub "${N8nSecretArn}:N8N_WEBHOOK_SECRET::"
               - !Ref AWS::NoValue
+            - !If
+              - HasGeminiSecret
+              - Name: GEMINI_API_KEY
+                ValueFrom: !Sub "${GeminiSecretArn}:GEMINI_API_KEY::"
+              - !Ref AWS::NoValue
+            - !If
+<<<<<<< HEAD
+              - HasSellerBotSecret
+              - Name: SELLER_EMAIL
+                ValueFrom: !Sub "${SellerBotSecretArn}:SELLER_EMAIL::"
+              - !Ref AWS::NoValue
+            - !If
+              - HasSellerBotSecret
+              - Name: SELLER_APP_PASSWORD
+                ValueFrom: !Sub "${SellerBotSecretArn}:SELLER_APP_PASSWORD::"
+              - !Ref AWS::NoValue
+            - !If
+              - HasSellerBotSecret
+              - Name: TEST_RECIPIENT_EMAIL
+                ValueFrom: !Sub "${SellerBotSecretArn}:TEST_RECIPIENT_EMAIL::"
+              - !Ref AWS::NoValue
+            - !If
+              - HasObservabilitySecret
+              - Name: OBSERVABILITY_TOKEN
+                ValueFrom: !Sub "${ObservabilitySecretArn}:OBSERVABILITY_TOKEN::"
+              - !Ref AWS::NoValue
           LogConfiguration:
             LogDriver: awslogs
             Options:
@@ -378,8 +495,16 @@ Resources:
 
 Outputs:
   ServiceURL:
-    Description: Public ALB endpoint for LifeAnchor
+    Description: Public ALB HTTP endpoint for LifeAnchor
     Value: !Sub "http://${LoadBalancer.DNSName}"
+  HttpsURL:
+    Condition: UseCloudFront
+    Description: Public CloudFront HTTPS endpoint for LifeAnchor
+    Value: !Sub "https://${CloudFrontDistribution.DomainName}"
+  OAuthCallbackURL:
+    Condition: UseCloudFront
+    Description: Google OAuth Authorized Redirect URI (HTTPS)
+    Value: !Sub "https://${CloudFrontDistribution.DomainName}/api/auth/gmail/callback"
   ECRRepositoryUri:
     Description: ECR repository URI for pushing the container image
     Value: !GetAtt ECRRepository.RepositoryUri

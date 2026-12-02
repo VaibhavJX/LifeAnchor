@@ -137,6 +137,38 @@ class LifeAnchorFlow(unittest.TestCase):
                 self.assertEqual(case["status"], "awaiting_user_confirmation")
                 self.assertEqual(len(case["evidence"]), 1)
 
+    def test_order_id_ignores_refund_word_and_mismatch_does_not_block_match(self):
+        from backend.mcp_servers import gmail_read
+
+        self.assertIsNone(gmail_read._parse_order_id("Follow-up: Track vendor refund"))
+        self.assertEqual(gmail_read._parse_order_id("Order #4821"), "4821")
+
+        cid = self.client.post(
+            "/api/cases",
+            json={"title": "Return Approved for Order #4821", "category": "refund"},
+        ).json()["case_id"]
+
+        # Mismatch alone must not allow verify_completion
+        mismatch = {"id": "m-bad", "order_id": "9999", "amount": 500, "subject": "Wrong order", "snippet": "Refund issued"}
+        good = {"id": "m-good", "order_id": "4821", "amount": 1000, "subject": "Refund Issued for Order #4821", "snippet": "Your refund has been issued.", "body": "Refund issued."}
+
+        with patch.dict(os.environ, {"GMAIL_MODE": "live", "GMAIL_ACCESS_TOKEN": "tok", "GEMINI_API_KEY": ""}):
+            with patch(
+                "backend.main.call_mcp",
+                side_effect=lambda s, t, a=None: (
+                    {"email": good, "emails": [mismatch, good], "simulated": False}
+                    if s == "gmail_read" and t == "check_refund_update"
+                    else real_call_mcp(s, t, a)
+                ),
+            ):
+                chk = self.client.post("/api/cases/check", json={"case_id": cid})
+                self.assertEqual(chk.status_code, 200, chk.text)
+                self.assertEqual(chk.json()["status"], "awaiting_user_confirmation")
+
+        ver = self.client.post("/api/cases/verify", json={"case_id": cid})
+        self.assertEqual(ver.status_code, 200, ver.text)
+        self.assertEqual(ver.json()["status"], "resolved")
+
 
 if __name__ == "__main__":
     unittest.main()

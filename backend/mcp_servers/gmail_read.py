@@ -132,6 +132,7 @@ def _fetch_message(client: httpx.Client, headers: dict[str, str], msg_id: str) -
     return {
         "id": raw.get("id"),
         "thread_id": raw.get("threadId"),
+        "internal_date": int(raw.get("internalDate") or 0),
         "subject": hdrs.get("subject", ""),
         "from": hdrs.get("from", ""),
         "to": hdrs.get("to", ""),
@@ -141,16 +142,18 @@ def _fetch_message(client: httpx.Client, headers: dict[str, str], msg_id: str) -
     }
 
 
-def _search(client: httpx.Client, headers: dict[str, str], query: str, max_results: int = 5) -> list[dict[str, Any]]:
-    capped = max(1, min(int(max_results), 20))
+def _search(client: httpx.Client, headers: dict[str, str], query: str, max_results: int = 10) -> list[dict[str, Any]]:
+    capped = max(1, min(int(max_results), 25))
+    scoped_query = query if "in:" in query.lower() else f"({query}) -in:sent -in:drafts"
     resp = client.get(
         f"{GMAIL_API_BASE}/messages",
         headers=headers,
-        params={"q": query, "maxResults": capped},
+        params={"q": scoped_query, "maxResults": capped},
     )
     resp.raise_for_status()
     refs = resp.json().get("messages", [])
-    return [_fetch_message(client, headers, item["id"]) for item in refs if item.get("id")]
+    msgs = [_fetch_message(client, headers, item["id"]) for item in refs if item.get("id")]
+    return sorted(msgs, key=lambda m: m.get("internal_date", 0), reverse=True)
 
 
 def _parse_amount(text: str) -> int | None:
@@ -161,7 +164,11 @@ def _parse_amount(text: str) -> int | None:
 
 
 def _parse_order_id(text: str) -> str | None:
-    match = re.search(r"(?:order|ref(?:erence)?|ticket|booking|invoice)\s*(?:id|no\.?|number|#|:)?\s*#?\s*([A-Z0-9-]{3,24})", text, re.IGNORECASE)
+    match = re.search(
+        r"\b(?:order|ref(?:erence)?|ticket|booking|invoice)\b\s*(?:id|no\.?|number|#|:)?\s*#?\s*([A-Z0-9-]*\d[A-Z0-9-]*)",
+        text,
+        re.IGNORECASE,
+    )
     if match:
         return match.group(1)
     hash_match = re.search(r"#([0-9]{4,12})\b", text)
@@ -269,14 +276,14 @@ def execute(name: str, args: dict[str, Any]) -> dict[str, Any]:
         if name == "check_refund_update":
             order_id = str(args.get("order_id", "")).strip()
             query = str(args.get("query", "")).strip() or (f"refund {order_id}".strip() if order_id else "refund")
-            messages = _search(client, auth_headers, query, max_results=10)
+            messages = _search(client, auth_headers, query, max_results=15)
             exclude_ids = set(args.get("exclude_ids") or [])
             if args.get("exclude_id"):
                 exclude_ids.add(str(args["exclude_id"]).strip())
-            candidates = [m for m in messages if m.get("id") not in exclude_ids]
+            candidates = [_enrich_message(m) for m in reversed(messages) if m.get("id") not in exclude_ids]
             if not candidates:
-                return {"email": None, "simulated": False}
-            return {"email": _enrich_message(candidates[0]), "simulated": False}
+                return {"email": None, "emails": [], "simulated": False}
+            return {"email": candidates[-1], "emails": candidates, "simulated": False}
 
     raise ValueError(f"Tool not found: {name}")
 

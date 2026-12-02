@@ -1,5 +1,5 @@
 {
-  "name": "LifeAnchor Scheduled Follow-up",
+  "name": "LifeAnchor Follow-up & SLA Automation",
   "nodes": [
     {
       "parameters": {
@@ -12,62 +12,69 @@
           ]
         }
       },
-      "name": "Daily Schedule",
+      "name": "Daily SLA Schedule",
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1.2,
-      "position": [240, 300]
-    },
-    {
-      "parameters": {
-        "url": "={{ $env.LIFEANCHOR_BASE_URL }}/api/state",
-        "options": {}
-      },
-      "name": "Fetch Open Cases",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [460, 300]
+      "position": [240, 220]
     },
     {
       "parameters": {
         "method": "POST",
-        "url": "={{ $env.LIFEANCHOR_BASE_URL }}/api/integrations/n8n/callback",
-        "sendHeaders": true,
-        "headerParameters": {
-          "parameters": [
-            {
-              "name": "X-N8N-Secret",
-              "value": "={{ $env.N8N_WEBHOOK_SECRET }}"
-            }
-          ]
-        },
+        "url": "https://dadc4djr6fp7h.cloudfront.net/api/sla/check",
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ { \"case_id\": $json.cases[0].id, \"email\": null } }}",
+        "jsonBody": "={{ { \"notify_n8n\": false } }}",
         "options": {}
       },
-      "name": "Record Follow-up Check",
+      "name": "Check SLA Drift",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [680, 300]
+      "position": [480, 220]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lifeanchor-followup",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "name": "LifeAnchor Event Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 440]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://dadc4djr6fp7h.cloudfront.net/api/cases/check",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { \"case_id\": $json.body.case.id } }}",
+        "options": {}
+      },
+      "name": "Run Live Gmail Check",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [480, 440]
     }
   ],
   "connections": {
-    "Daily Schedule": {
+    "Daily SLA Schedule": {
       "main": [
         [
           {
-            "node": "Fetch Open Cases",
+            "node": "Check SLA Drift",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Fetch Open Cases": {
+    "LifeAnchor Event Webhook": {
       "main": [
         [
           {
-            "node": "Record Follow-up Check",
+            "node": "Run Live Gmail Check",
             "type": "main",
             "index": 0
           }

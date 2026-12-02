@@ -23,12 +23,18 @@ class IntegrationsAndGmailReadTests(unittest.TestCase):
         self.client.post("/api/cases/reset")
 
     def test_integrations_status_defaults_unconfigured(self):
-        with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("GMAIL_MODE", None)
-            os.environ.pop("GMAIL_ACCESS_TOKEN", None)
-            os.environ.pop("GMAIL_REFRESH_TOKEN", None)
-            os.environ.pop("ELEVENLABS_API_KEY", None)
-            os.environ.pop("N8N_WEBHOOK_URL", None)
+        with patch.dict(
+            os.environ,
+            {
+                "GMAIL_MODE": "",
+                "GMAIL_ACCESS_TOKEN": "",
+                "GMAIL_REFRESH_TOKEN": "",
+                "GMAIL_TOKEN_FILE": "__nonexistent_token__.json",
+                "ELEVENLABS_API_KEY": "",
+                "N8N_WEBHOOK_URL": "",
+            },
+            clear=False,
+        ):
             r = self.client.get("/api/integrations/status")
             self.assertEqual(r.status_code, 200)
             data = r.json()
@@ -164,7 +170,10 @@ class IntegrationsAndGmailReadTests(unittest.TestCase):
                 self.assertEqual(start_resp.status_code, 307)
                 loc = start_resp.headers["location"]
                 qs = parse_qs(urlparse(loc).query)
-                self.assertEqual(qs["scope"][0], "https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.compose")
+                self.assertEqual(
+                    qs["scope"][0],
+                    "https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.compose https://www.googleapis.com/auth/calendar.readonly",
+                )
                 state = qs["state"][0]
 
                 # Invalid state must fail
@@ -196,6 +205,7 @@ class IntegrationsAndGmailReadTests(unittest.TestCase):
                 self.assertEqual(status["gmail_mode"], "live")
                 self.assertEqual(status["gmail_connected_email"], "real.user@gmail.com")
                 self.assertTrue(status["gmail_live_configured"])
+                self.assertTrue(status["google_calendar_configured"])
 
                 disc = self.client.post("/api/auth/gmail/disconnect")
                 self.assertEqual(disc.status_code, 200)
@@ -352,6 +362,66 @@ class IntegrationsAndGmailReadTests(unittest.TestCase):
                 self.assertEqual(r_deny.status_code, 200, r_deny.text)
                 self.assertEqual(r_deny.json()["status"], "waiting")
                 self.assertEqual(r_deny.json()["intent"], "refund_denied")
+
+    def test_openai_compat_qwen_email_analyzer_draft_and_mcp_sync(self) -> None:
+        from backend.integrations.email_analyzer import (
+            analyze_email_meaning,
+            generate_followup_draft,
+            interpret_mcp_payload,
+        )
+
+        class FakeResp:
+            def __init__(self, status_code: int, payload: dict) -> None:
+                self.status_code = status_code
+                self._payload = payload
+
+            def json(self) -> dict:
+                return self._payload
+
+        calls: list[dict] = []
+
+        class FakeHttpxClient:
+            def __init__(self, *args, **kwargs) -> None:
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args) -> None:
+                pass
+
+            def post(self, url, headers=None, json=None, **kwargs):
+                calls.append({"url": url, "headers": headers, "json": json})
+                # Simulate a local server rejecting response_format once, then succeeding
+                if json and "response_format" in json and len(calls) == 1:
+                    return FakeResp(400, {"error": "response_format unsupported"})
+                prompt_text = json["messages"][0]["content"]
+                if "universal MCP data interpreter" in prompt_text:
+                    content = '```json\n{"items": [{"source_ref": "ord-9", "title": "Order #991", "category": "refund", "merchant": "Acme", "order_id": "991", "amount": 500, "due_at": null, "intent": "refund_issued", "summary": "Refund issued."}]}\n```'
+                elif "follow-up email body" in prompt_text:
+                    content = "Hello Acme Support, please confirm the status of refund for order #991."
+                else:
+                    content = '```json\n{"intent": "delayed_or_pending", "summary": "Refund is delayed by 3 business days."}\n```'
+                return FakeResp(200, {"choices": [{"message": {"content": content}}]})
+
+        env_patch = {
+            "LLM_PROVIDER": "openai_compat",
+            "LLM_BASE_URL": "http://localhost:11434/v1",
+            "LLM_MODEL": "qwen2.5:7b-instruct",
+            "LLM_API_KEY": "",
+            "GEMINI_API_KEY": "",
+        }
+        with patch.dict(os.environ, env_patch), patch("backend.integrations.email_analyzer.httpx.Client", FakeHttpxClient):
+            meaning = analyze_email_meaning("Refund update", "Your refund is delayed by 3 days.")
+            self.assertEqual(meaning["intent"], "delayed_or_pending")
+            self.assertEqual(meaning["analyzer"], "openai_compat:qwen2.5:7b-instruct")
+
+            draft_body = generate_followup_draft({"title": "Acme refund", "order_id": "991", "amount": 500}, escalation_tier=1)
+            self.assertIn("order #991", draft_body or "")
+
+            interpreted = interpret_mcp_payload("custom", "list_items", {"items": [{"id": "ord-9"}]})
+            self.assertEqual(interpreted["interpreter"], "openai_compat:qwen2.5:7b-instruct")
+            self.assertEqual(interpreted["items"][0]["order_id"], "991")
 
 
 if __name__ == "__main__":

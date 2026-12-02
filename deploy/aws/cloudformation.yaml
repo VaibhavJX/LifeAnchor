@@ -3,7 +3,7 @@ Description: >
   LifeAnchor single-Region AWS deployment on Amazon ECS Fargate with an
   Application Load Balancer, Amazon ECR repository, CloudWatch Logs, and
   optional AWS Secrets Manager references for Gmail read-only MCP, ElevenLabs,
-  and n8n.
+  n8n, Gemini and observability access.
 
 Parameters:
   VpcId:
@@ -57,12 +57,17 @@ Parameters:
     Type: String
     Default: ""
     Description: Optional Secrets Manager ARN containing GEMINI_API_KEY JSON key.
+  ObservabilitySecretArn:
+    Type: String
+    Default: ""
+    Description: Optional Secrets Manager ARN containing OBSERVABILITY_TOKEN JSON key.
 
 Conditions:
   HasGmailSecret: !Not [!Equals [!Ref GmailSecretArn, ""]]
   HasElevenLabsSecret: !Not [!Equals [!Ref ElevenLabsSecretArn, ""]]
   HasN8nSecret: !Not [!Equals [!Ref N8nSecretArn, ""]]
   HasGeminiSecret: !Not [!Equals [!Ref GeminiSecretArn, ""]]
+  HasObservabilitySecret: !Not [!Equals [!Ref ObservabilitySecretArn, ""]]
   HasCustomRedirectUri: !Not [!Equals [!Ref GmailRedirectUri, ""]]
 
 Resources:
@@ -245,6 +250,16 @@ Resources:
                   Action: secretsmanager:GetSecretValue
                   Resource: !Ref GeminiSecretArn
           - !Ref AWS::NoValue
+        - !If
+          - HasObservabilitySecret
+          - PolicyName: ReadObservabilitySecret
+            PolicyDocument:
+              Version: "2012-10-17"
+              Statement:
+                - Effect: Allow
+                  Action: secretsmanager:GetSecretValue
+                  Resource: !Ref ObservabilitySecretArn
+          - !Ref AWS::NoValue
 
   TaskRole:
     Type: AWS::IAM::Role
@@ -368,6 +383,11 @@ Resources:
               - HasGeminiSecret
               - Name: GEMINI_API_KEY
                 ValueFrom: !Sub "${GeminiSecretArn}:GEMINI_API_KEY::"
+              - !Ref AWS::NoValue
+            - !If
+              - HasObservabilitySecret
+              - Name: OBSERVABILITY_TOKEN
+                ValueFrom: !Sub "${ObservabilitySecretArn}:OBSERVABILITY_TOKEN::"
               - !Ref AWS::NoValue
           LogConfiguration:
             LogDriver: awslogs

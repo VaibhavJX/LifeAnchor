@@ -3,8 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="theme-color" content="#090e1a">
-<title>LifeAnchor — Follow through on what matters</title>
+<meta name="theme-color" content="#ECEDE2">
+<title>LifeAnchor — Your responsibilities</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
 <style>
 :root{
   color-scheme:dark;
@@ -141,6 +144,139 @@ footer{font-size:12px;color:var(--muted);padding:12px 0 28px}
   .stats,.kv-grid,.meta-grid{grid-template-columns:1fr}
   h1{font-size:23px}
 }
+/* LifeAnchor warm, compact dashboard system */
+:root{
+  color-scheme:light;
+  --bg:#ECEDE2;--surface:#F8F8F0;--surface-2:#F1F3EB;--surface-hover:#E9EBE2;
+  --border:#E2E4DA;--border-strong:#D2D6CA;--text:#101311;--muted:#62675F;
+  --accent:#F6C477;--accent-strong:#EAB362;--accent-text:#101311;
+  --ok:#368B46;--ok-bg:#E0EEDB;--warn:#A86C19;--warn-bg:#FBE9CB;
+  --err:#B84B42;--err-bg:#FBE3DF;--radius:20px;
+  font:14px/1.55 'Plus Jakarta Sans',Manrope,ui-sans-serif,system-ui,-apple-system,Segoe UI,Arial,sans-serif;
+}
+body{background:var(--bg);color:var(--text)}
+.layout{display:block;min-height:100vh}
+aside{position:sticky;top:0;z-index:5;padding:14px clamp(16px,4vw,60px);border:0;border-bottom:1px solid var(--border);background:rgba(248,248,240,.96);backdrop-filter:blur(12px);display:flex;flex-direction:row;align-items:center;gap:clamp(14px,4vw,52px)}
+.brand{padding:0;font-size:17px;font-weight:700;letter-spacing:-.5px;white-space:nowrap}
+.logo{width:36px;height:36px;border-radius:12px;background:var(--accent);color:var(--text);font-size:24px}
+nav{display:flex;align-items:center;gap:7px;overflow:auto;scrollbar-width:none}
+nav::-webkit-scrollbar{display:none}
+.nav{padding:9px 14px;border-radius:999px;background:var(--surface-2);color:var(--muted);font-size:12px;font-weight:650;white-space:nowrap;transition:background .15s,color .15s}
+.nav:hover{background:var(--surface-hover);color:var(--text)}
+.nav.active{background:#0D0F0E;color:#fff;font-weight:650}
+.sidefoot{display:none}
+main{max-width:1480px;padding:34px clamp(16px,4vw,58px) 24px;margin:0 auto}
+.header{align-items:center;margin-bottom:20px}
+.eyebrow{color:#6E755F;font-size:10px;letter-spacing:1.35px}
+h1{font-size:clamp(25px,3vw,31px);font-weight:600;letter-spacing:-1px;margin:4px 0 5px}
+h2{font-size:15px;font-weight:650;letter-spacing:-.25px}
+.sub{font-size:13px;color:var(--muted)}
+.status-pill{border:1px solid var(--border);background:var(--surface);color:var(--muted);font-size:11px;font-weight:600}
+.toolbar{border:0;background:transparent;padding:0;margin:16px 0 4px}
+.toolbar input{max-width:440px;min-width:200px}
+.btn{border:1px solid var(--border);border-radius:999px;background:var(--surface);color:var(--text);padding:9px 15px;font-size:12px;font-weight:650}
+.btn:hover:not(:disabled){background:var(--surface-hover);border-color:var(--border-strong)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--text)}
+.btn.primary:hover:not(:disabled){background:var(--accent-strong)}
+.btn.ghost{background:transparent}
+.toast{min-height:20px;margin:10px 0;color:var(--ok);font-size:12px}
+.toast.error{color:var(--err)}
+.stats{grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:22px 0 18px}
+.stat-card,.panel{background:var(--surface);border:1px solid var(--border);border-radius:20px}
+.stat-card{position:relative;min-height:126px;padding:18px 20px;overflow:hidden}
+.stat-card .k{font-size:11px;text-transform:none;letter-spacing:0;color:var(--muted);font-weight:600}
+.stat-card .v{font-variant-numeric:tabular-nums;font-size:31px;font-weight:600;letter-spacing:-1px;margin-top:8px;line-height:1.1}
+.stat-foot{font-size:11px;color:var(--muted);margin-top:7px}
+.stat-mark{position:absolute;right:18px;bottom:18px;width:38px;height:38px;border-radius:50%;display:grid;place-items:center;background:conic-gradient(var(--accent) var(--progress,0%),#E8EAE1 0);}
+.stat-mark:after{content:"";width:27px;height:27px;border-radius:50%;background:var(--surface)}
+.stat-dots{position:absolute;right:17px;bottom:19px;display:grid;grid-template-columns:repeat(4,5px);gap:4px}
+.stat-dots i{width:5px;height:5px;background:#DADDD2;border-radius:2px}
+.stat-dots i.on{background:#75846B}
+.workspace{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px;align-items:stretch}
+.panel{padding:20px;margin-bottom:14px}
+.panel-head{margin-bottom:14px}
+.panel-head h2{margin:0}
+.case-item{border:0;border-bottom:1px solid var(--border);background:transparent;border-radius:0;padding:11px 2px;margin:0;color:var(--text)}
+.case-item:hover{background:transparent;border-color:var(--border-strong)}
+.case-item:last-child{border-bottom:0}
+.case-item.selected{border-color:var(--border-strong);background:var(--surface-2);border-radius:12px;padding-left:10px;padding-right:10px}
+.case-item b{font-size:12px;font-weight:650}
+.case-item small,.empty{color:var(--muted);font-size:11px}
+.pill{background:#E9EBE5;color:#596057;font-size:10px;letter-spacing:.2px;padding:5px 9px}
+.pill.resolved{background:var(--ok-bg);color:var(--ok)}
+.pill.waiting,.pill.awaiting_user_confirmation{background:var(--warn-bg);color:var(--warn)}
+.sla-tag{color:var(--warn)}
+input,select,textarea{background:#FBFBF6;color:var(--text);border:1px solid var(--border);border-radius:12px;padding:10px 12px;font-size:12px}
+input:focus,textarea:focus,select:focus{border-color:#B9A27A;box-shadow:0 0 0 3px rgba(246,196,119,.2)}
+.meta-grid{background:var(--surface-2);border:0;border-radius:14px;padding:14px}
+.meta-cell span,.label{color:var(--muted);font-size:10px;letter-spacing:.65px}
+.meta-cell b{font-size:12px;font-weight:650}
+.rule{border-top-color:var(--border)}
+.timeline{border-left-color:#D5DACD}
+.timeline div:before{background:#9AA58A}
+.timeline small{font-size:11px;color:var(--muted)}
+.mono-list{color:#33402F;font-size:11px}
+.mono-list div{border-color:var(--border)}
+details summary{color:#596B4E}
+footer{font-size:11px;color:var(--muted);padding:12px 0 8px}
+.overview-row{display:flex;align-items:center;gap:10px;padding:9px 0;border-bottom:1px solid var(--border);font-size:12px}
+.overview-row:last-child{border-bottom:0}
+.overview-dot{width:8px;height:8px;border-radius:50%;background:#B9C0B1;flex:0 0 auto}
+.overview-dot.warn{background:#E6B25E}.overview-dot.good{background:#75A77A}
+.overview-count{margin-left:auto;font-variant-numeric:tabular-nums;font-weight:650}
+.activity-row{display:grid;grid-template-columns:22px 1fr;gap:10px;padding:9px 0;border-bottom:1px solid var(--border)}
+.activity-row:last-child{border-bottom:0}
+.activity-icon{width:22px;height:22px;border-radius:50%;display:grid;place-items:center;background:var(--surface-2);color:#66745A;font-size:11px}
+.activity-row b{font-size:11px;font-weight:650}.activity-row small{display:block;color:var(--muted);font-size:10px;margin-top:2px}
+.overview-empty{padding:8px 0 3px}
+.case-table-head,.case-item.case-row{display:grid;grid-template-columns:minmax(220px,2fr) minmax(100px,.9fr) minmax(110px,1fr) minmax(150px,1fr);align-items:center;gap:14px}
+.case-table-head{padding:0 8px 9px;border-bottom:1px solid var(--border);color:var(--muted);font-size:9px;font-weight:650;letter-spacing:.55px;text-transform:uppercase}
+.case-item.case-row{text-align:left;width:100%;border-radius:0;padding:12px 8px}
+.case-item.case-row:hover{background:var(--surface-2);border-radius:10px}
+.case-row .case-primary{min-width:0}
+.case-row .case-primary b{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.case-row .case-primary small{display:block;margin-top:3px}
+.case-row .case-value{font-size:11px;font-weight:600;font-variant-numeric:tabular-nums}
+.case-row .case-value.muted{color:var(--muted);font-weight:500}
+.case-row .case-status{justify-self:start}
+@media(max-width:900px){aside{gap:16px}.stats{grid-template-columns:repeat(2,minmax(0,1fr))}.workspace{grid-template-columns:1fr}main{padding-top:26px}}
+@media(max-width:560px){aside{align-items:flex-start;flex-direction:column;gap:10px;padding:12px 16px}nav{width:100%;gap:6px;overflow:visible;flex-wrap:wrap}.nav{padding:8px 12px;font-size:11px}.stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}.stat-card{min-height:112px;padding:15px}.stat-card .v{font-size:26px}.toolbar{align-items:stretch}.toolbar>*{width:100%;max-width:none}.toolbar input{min-width:0}.panel{padding:16px}.header{align-items:flex-start}.status-pill{max-width:100%;white-space:normal}}
+@media(max-width:680px){.case-table-head{display:none}.case-item.case-row{grid-template-columns:minmax(0,1fr) auto;gap:4px 12px;padding:13px 4px}.case-row .case-primary{grid-column:1/-1}.case-row .case-deadline{grid-column:1}.case-row .case-status{grid-column:2;grid-row:2}.case-row .case-value{font-size:10px}}
+.obs-toolbar{display:flex;align-items:center;gap:9px;flex-wrap:wrap;padding:12px 14px;margin:16px 0;background:var(--surface);border:1px solid var(--border);border-radius:16px}
+.obs-toolbar select{width:auto;min-width:110px}
+.obs-access{display:grid;grid-template-columns:minmax(210px,1fr) auto auto;align-items:end;gap:10px;margin:12px 0;padding:14px 16px;background:var(--surface);border:1px solid var(--border);border-radius:16px}
+.obs-access label{grid-column:1/-1;color:var(--muted);font-size:11px;font-weight:650}
+.obs-access input{min-width:0}
+.obs-status{display:inline-flex;align-items:center;gap:7px;border:1px solid var(--border);background:var(--surface);border-radius:999px;padding:7px 11px;color:var(--muted);font-size:11px;font-weight:650}
+.obs-status:before{content:"";width:8px;height:8px;border-radius:50%;background:#9AA58A}
+.obs-status.connected:before{background:#368B46}.obs-status.disconnected:before{background:#B84B42}.obs-status.waiting:before{background:#C58C32}
+.obs-cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:16px 0}
+.obs-card{min-height:112px;padding:16px 18px;background:var(--surface);border:1px solid var(--border);border-radius:18px}
+.obs-card-label{color:var(--muted);font-size:11px;font-weight:650}
+.obs-card-value{margin-top:9px;font-size:27px;font-weight:650;letter-spacing:-.8px;font-variant-numeric:tabular-nums}
+.obs-card-note{margin-top:4px;color:var(--muted);font-size:10px}
+.obs-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:start}
+.obs-chart{width:100%;height:auto;display:block;overflow:visible}
+.obs-chart text{font:10px 'Plus Jakarta Sans',system-ui,sans-serif;fill:var(--muted)}
+.obs-legend{display:flex;gap:14px;flex-wrap:wrap;margin-top:7px;color:var(--muted);font-size:11px}
+.obs-legend span{display:inline-flex;align-items:center;gap:6px}.obs-swatch{width:9px;height:9px;border-radius:50%;background:#75846B}
+.obs-status-bar{display:flex;width:100%;height:18px;overflow:hidden;border-radius:999px;background:var(--surface-2);margin:15px 0}
+.obs-status-bar span{min-width:0}.obs-status-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;color:var(--muted);font-size:11px}
+.obs-status-list b{float:right;color:var(--text);font-variant-numeric:tabular-nums}
+.obs-panel-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px;flex-wrap:wrap}
+.obs-panel-head h2{margin:0}.obs-filter-row{display:flex;gap:8px;flex-wrap:wrap}.obs-filter-row select{width:auto;min-width:108px}
+.obs-table-wrap{overflow:auto;max-width:100%}.obs-table{width:100%;border-collapse:collapse;text-align:left;font-size:11px;white-space:nowrap}
+.obs-table th{padding:9px 8px;border-bottom:1px solid var(--border-strong);color:var(--muted);font-size:9px;font-weight:700;letter-spacing:.45px;text-transform:uppercase}
+.obs-table td{padding:9px 8px;border-bottom:1px solid var(--border);font-variant-numeric:tabular-nums}
+.obs-table .obs-route{white-space:normal;min-width:170px;max-width:260px;overflow-wrap:anywhere}
+.obs-request-id{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:10px;color:#596B4E}
+.obs-health{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.obs-health-item{padding:10px 11px;border-radius:12px;background:var(--surface-2);font-size:11px}
+.obs-health-item b{display:block;margin-bottom:2px;font-size:11px}.obs-health-item span{color:var(--muted)}
+.obs-note{color:var(--muted);font-size:11px;margin:8px 0 0}.obs-error{color:var(--err)}
+.obs-empty{padding:16px 0;color:var(--muted);font-size:12px}
+@media(max-width:900px){.obs-cards{grid-template-columns:repeat(2,minmax(0,1fr))}.obs-grid{grid-template-columns:1fr}}
+@media(max-width:560px){.obs-cards{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.obs-card{min-height:100px;padding:13px}.obs-card-value{font-size:23px}.obs-access{grid-template-columns:1fr 1fr}.obs-access label{grid-column:1/-1}.obs-access input{grid-column:1/-1}.obs-toolbar>*{flex:1}.obs-toolbar select{width:100%}.obs-health{grid-template-columns:1fr}.obs-table{font-size:10px}}
 </style>
 </head>
 <body>
@@ -148,10 +284,11 @@ footer{font-size:12px;color:var(--muted);padding:12px 0 28px}
   <aside>
     <div class="brand"><span class="logo">⌁</span> LifeAnchor</div>
     <nav>
-      <a class="nav active" data-tab="app">◈ Dashboard</a>
-      <a class="nav" data-tab="inbox">⌕ Gmail &amp; Activity</a>
-      <a class="nav" data-tab="plugins">◫ MCP Plugins</a>
-      <a class="nav" data-tab="seller">✉ Seller Test Bot</a>
+      <a class="nav active" href="#app" data-tab="app" aria-current="page">◈ Dashboard</a>
+      <a class="nav" href="#inbox" data-tab="inbox">⌕ Gmail &amp; Activity</a>
+      <a class="nav" href="#plugins" data-tab="plugins">◫ MCP Plugins</a>
+      <a class="nav" href="#seller" data-tab="seller">✉ Seller Test Bot</a>
+      <a class="nav" href="/observability" data-tab="observability">◉ Observability</a>
     </nav>
     <div class="sidefoot" id="sideStatus">
       <b>LifeAnchor MCP</b><br>
@@ -164,11 +301,14 @@ footer{font-size:12px;color:var(--muted);padding:12px 0 28px}
     <section id="tabApp">
       <div class="header">
         <div>
-          <div class="eyebrow">AI Follow-Through &amp; ProofGap</div>
-          <h1>Track promises to verified proof.</h1>
-          <p class="sub">Scan your Gmail inbox, group merchant threads into cases, detect silent SLA breaches, and send Gemini-drafted follow-ups only when you approve.</p>
+          <div class="eyebrow">A CLEAR VIEW OF WHAT'S STILL OPEN</div>
+          <h1>Your responsibilities</h1>
+          <p class="sub">Track promises, check the evidence and stay ahead of anything still unresolved.</p>
         </div>
-        <span class="status-pill" id="mode">● Connecting…</span>
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+          <button class="btn primary" id="newResponsibility">+ New responsibility</button>
+          <span class="status-pill" id="mode">● Connecting…</span>
+        </div>
       </div>
 
       <div class="toolbar">
@@ -182,46 +322,53 @@ footer{font-size:12px;color:var(--muted);padding:12px 0 28px}
       <div id="message" class="toast" role="status"></div>
 
       <div class="stats">
-        <div class="stat-card"><div class="k">Total cases</div><div class="v" id="total">0</div></div>
-        <div class="stat-card"><div class="k">Active / waiting</div><div class="v" id="open">0</div></div>
-        <div class="stat-card"><div class="k">Verified resolved</div><div class="v" id="resolved">0</div></div>
+        <div class="stat-card"><div class="k">Active responsibilities</div><div class="v" id="open">0</div><div class="stat-foot">Still being tracked</div><div class="stat-dots" id="activeDots" aria-hidden="true"></div></div>
+        <div class="stat-card"><div class="k">Awaiting your confirmation</div><div class="v" id="pendingEvidence">0</div><div class="stat-foot">Matching update found</div><div class="stat-mark" id="pendingMark" aria-hidden="true"></div></div>
+        <div class="stat-card"><div class="k">Resolved</div><div class="v" id="resolved">0</div><div class="stat-foot">Confirmed responsibilities</div><div class="stat-mark" id="resolvedMark" aria-hidden="true"></div></div>
+        <div class="stat-card"><div class="k">Follow-ups due</div><div class="v" id="followupsDue">0</div><div class="stat-foot">Past the promised date</div><div class="stat-mark" id="followupMark" aria-hidden="true"></div></div>
       </div>
 
       <div class="workspace">
-        <div>
-          <div class="panel">
-            <div class="panel-head">
-              <h2>Responsibilities</h2>
-              <input id="caseFilter" placeholder="Filter…" style="max-width:150px;padding:6px 10px">
-            </div>
-            <div id="casesList"></div>
-            <hr class="rule">
-            <details id="newCaseDrawer">
-              <summary>+ Add responsibility manually</summary>
-              <form id="newCase" style="margin-top:10px">
-                <div class="field"><input id="title" placeholder="Responsibility title" minlength="3" maxlength="160" required></div>
-                <div class="field"><input id="dueAt" type="date"></div>
-                <div class="field"><textarea id="description" placeholder="Details (optional)"></textarea></div>
-                <button class="btn primary" type="submit">Create case</button>
-              </form>
-            </details>
-          </div>
+        <div class="panel">
+          <div class="panel-head"><h2>Responsibility overview</h2><span class="empty">Current case status</span></div>
+          <div id="caseStatusOverview" class="overview-empty"><p class="empty">Status totals will appear when responsibilities are available.</p></div>
         </div>
+        <div class="panel">
+          <div class="panel-head"><h2>Recent activity</h2><span class="empty">From saved case timelines</span></div>
+          <div id="recentActivity"><p class="empty">Recorded case events will appear here.</p></div>
+        </div>
+      </div>
 
-        <div>
-          <div class="panel">
-            <h2>Case Inspector</h2>
-            <div id="detail"><p class="empty">Select a responsibility on the left to inspect evidence, SLA status, and Gmail actions.</p></div>
-            <div id="audioWrap" style="margin-top:12px"></div>
-          </div>
-          <div class="panel" id="visibleOutputPanel" style="display:none">
-            <div class="panel-head">
-              <h2 id="visibleOutputTitle">Live Output</h2>
-              <button class="btn ghost" type="button" onclick="$('visibleOutputPanel').style.display='none'" style="padding:4px 10px">Hide</button>
-            </div>
-            <div id="visibleOutputBody" class="mono-list"></div>
-          </div>
+      <div class="panel">
+        <div class="panel-head">
+          <h2>Responsibility list <span class="empty" id="totalLabel"></span></h2>
+          <input id="caseFilter" aria-label="Search responsibilities" placeholder="Search responsibilities…" style="max-width:260px">
         </div>
+        <div class="case-table-head" aria-hidden="true"><span>Responsibility</span><span>Expected amount</span><span>Deadline</span><span>Status</span></div>
+        <div id="casesList"></div>
+        <hr class="rule">
+        <details id="newCaseDrawer">
+          <summary>+ Add responsibility manually</summary>
+          <form id="newCase" style="margin-top:10px">
+            <div class="field"><input id="title" placeholder="Responsibility title" minlength="3" maxlength="160" required></div>
+            <div class="field"><input id="dueAt" type="date"></div>
+            <div class="field"><textarea id="description" placeholder="Details (optional)"></textarea></div>
+            <button class="btn primary" type="submit">Create case</button>
+          </form>
+        </details>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head"><h2>Responsibility details</h2></div>
+        <div id="detail"><p class="empty">Select a responsibility above to inspect its evidence, deadline and next actions.</p></div>
+        <div id="audioWrap" style="margin-top:12px"></div>
+      </div>
+      <div class="panel" id="visibleOutputPanel" style="display:none">
+        <div class="panel-head">
+          <h2 id="visibleOutputTitle">Live Output</h2>
+          <button class="btn ghost" type="button" onclick="$('visibleOutputPanel').style.display='none'" style="padding:4px 10px">Hide</button>
+        </div>
+        <div id="visibleOutputBody" class="mono-list"></div>
       </div>
     </section>
 
@@ -342,6 +489,72 @@ footer{font-size:12px;color:var(--muted);padding:12px 0 28px}
       </div>
     </section>
 
+    <section id="tabObservability" style="display:none">
+      <div class="header">
+        <div>
+          <div class="eyebrow">Measured application traffic</div>
+          <h1>Application Observability</h1>
+          <p class="sub">Live request counts, latency and errors from LifeAnchor API traffic. Dashboard polling and health checks are excluded.</p>
+        </div>
+        <span class="obs-status waiting" id="obsConnection" role="status" aria-live="polite">Waiting for access</span>
+      </div>
+
+      <div class="obs-toolbar">
+        <label class="label" for="obsWindow" style="margin:0">Reporting window</label>
+        <select id="obsWindow" aria-label="Reporting window">
+          <option value="15m">Last 15 minutes</option><option value="1h" selected>Last hour</option><option value="24h">Last 24 hours</option>
+        </select>
+        <button class="btn" id="obsRefresh" type="button">Refresh now</button>
+        <span class="empty" id="obsUpdated" aria-live="polite">Not updated yet</span>
+      </div>
+
+      <div class="obs-access">
+        <label for="obsToken">Observability access token</label>
+        <input id="obsToken" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Enter the operator-provided token">
+        <button class="btn primary" id="obsConnect" type="button">Connect</button>
+        <button class="btn ghost" id="obsForget" type="button">Forget token</button>
+        <div id="obsAccessMessage" class="empty" role="status" aria-live="polite" style="grid-column:1/-1;margin:0">Metrics require OBSERVABILITY_TOKEN on the backend.</div>
+      </div>
+
+      <div id="obsLoading" class="panel" aria-live="polite"><p class="empty">Enter the observability token to load measured metrics.</p></div>
+      <div id="obsDashboard" style="display:none">
+        <div class="obs-cards" aria-label="Request metric summary">
+          <div class="obs-card"><div class="obs-card-label">Requests per minute</div><div class="obs-card-value" id="obsRpm">0</div><div class="obs-card-note">Rolling previous 60 seconds</div></div>
+          <div class="obs-card"><div class="obs-card-label">Failed requests</div><div class="obs-card-value" id="obsFailures">0</div><div class="obs-card-note" id="obsFailureSplit">4xx 0 · 5xx 0</div></div>
+          <div class="obs-card"><div class="obs-card-label">Error rate</div><div class="obs-card-value" id="obsErrorRate">0%</div><div class="obs-card-note">Selected reporting window</div></div>
+          <div class="obs-card"><div class="obs-card-label">Average latency</div><div class="obs-card-value" id="obsAverage">0 ms</div><div class="obs-card-note">Measured end-to-end duration</div></div>
+          <div class="obs-card"><div class="obs-card-label">P95 latency</div><div class="obs-card-value" id="obsP95">0 ms</div><div class="obs-card-note">Nearest-rank percentile</div></div>
+          <div class="obs-card"><div class="obs-card-label">Active sessions</div><div class="obs-card-value" id="obsSessions">0</div><div class="obs-card-note">Distinct anonymous sessions in 5 minutes</div></div>
+        </div>
+
+        <div class="obs-grid">
+          <div class="panel"><div class="obs-panel-head"><h2>Request traffic</h2></div><div id="obsTrafficChart"></div><p class="obs-note">Completed API requests per time bucket</p></div>
+          <div class="panel"><div class="obs-panel-head"><h2>Average and P95 latency</h2></div><div id="obsLatencyChart"></div><div class="obs-legend"><span><i class="obs-swatch" style="background:#75846B"></i>Average</span><span><i class="obs-swatch" style="background:#C58C32"></i>P95</span></div></div>
+          <div class="panel"><div class="obs-panel-head"><h2>HTTP error trend</h2></div><div id="obsErrorsChart"></div><p class="obs-note">4xx and 5xx responses by time bucket</p></div>
+          <div class="panel"><div class="obs-panel-head"><h2>HTTP status distribution</h2></div><div id="obsStatusBar" class="obs-status-bar" role="img" aria-label="HTTP status distribution"></div><div id="obsStatusLegend" class="obs-status-list"></div></div>
+        </div>
+
+        <div class="panel">
+          <div class="obs-panel-head"><h2>Endpoint performance</h2><select id="obsEndpointSort" aria-label="Sort endpoints"><option value="requests">Most requests</option><option value="latency">Slowest P95</option><option value="errors">Highest error rate</option></select></div>
+          <div class="obs-table-wrap"><table class="obs-table"><thead><tr><th>Endpoint</th><th>Requests</th><th>Avg ms</th><th>P95 ms</th><th>Errors</th><th>Error rate</th></tr></thead><tbody id="obsEndpointRows"></tbody></table></div>
+          <p class="obs-note">Endpoint paths use registered route templates. Dynamic identifiers and query strings are not stored.</p>
+        </div>
+
+        <div class="obs-grid">
+          <div class="panel">
+            <div class="obs-panel-head"><h2>Recent API activity</h2><div class="obs-filter-row">
+              <select id="obsMethodFilter" aria-label="Filter by HTTP method"><option value="">Any method</option><option>GET</option><option>POST</option><option>PUT</option><option>PATCH</option><option>DELETE</option></select>
+              <select id="obsStatusFilter" aria-label="Filter by HTTP status"><option value="">Any status</option><option value="2xx">2xx</option><option value="3xx">3xx</option><option value="4xx">4xx</option><option value="5xx">5xx</option></select>
+              <select id="obsRouteFilter" aria-label="Filter by endpoint"><option value="">Any endpoint</option></select>
+            </div></div>
+            <div class="obs-table-wrap"><table class="obs-table"><thead><tr><th>Time</th><th>Request ID</th><th>Method</th><th>Endpoint</th><th>Status</th><th>Duration</th></tr></thead><tbody id="obsRequestRows"></tbody></table></div>
+            <p class="obs-note">Showing up to 50 recent requests. Request and session identifiers are not exposed together.</p>
+          </div>
+          <div class="panel"><div class="obs-panel-head"><h2>System health</h2></div><div class="obs-health" id="obsHealth"></div><p class="obs-note">Only this backend response and collector availability are checked. Dependency health remains “Not checked” until a real probe runs.</p></div>
+        </div>
+      </div>
+    </section>
+
     <footer>LifeAnchor · Approval-gated Gmail actions · Powered by MCP &amp; Gemini.</footer>
   </main>
 </div>
@@ -383,9 +596,35 @@ function render(){
     `<div>ElevenLabs: <b>${integ.elevenlabs_enabled?"Attached":"Not attached"}</b></div>`+
     `<div>n8n: <b>${integ.n8n_enabled?"Attached":"Not attached"}</b></div>`;
 
-  $("total").textContent=state.cases.length;
-  $("open").textContent=state.cases.filter(c=>c.status!=="resolved").length;
-  $("resolved").textContent=state.cases.filter(c=>c.status==="resolved").length;
+  const activeCount=state.cases.filter(c=>c.status!=="resolved").length;
+  const resolvedCount=state.cases.filter(c=>c.status==="resolved").length;
+  const pendingCount=state.cases.filter(c=>c.status==="awaiting_user_confirmation").length;
+  const dueCount=((state.sla&&state.sla.cases)||[]).filter(c=>Number(c.escalation_tier)>0).length;
+  $("open").textContent=activeCount;
+  $("resolved").textContent=resolvedCount;
+  $("pendingEvidence").textContent=pendingCount;
+  $("followupsDue").textContent=dueCount;
+  $("totalLabel").textContent=`· ${state.cases.length} total`;
+  const pct=(n,d)=>d?`${Math.round(n/d*100)}%`:"0%";
+  $("pendingMark").style.setProperty("--progress",pct(pendingCount,state.cases.length));
+  $("resolvedMark").style.setProperty("--progress",pct(resolvedCount,state.cases.length));
+  $("followupMark").style.setProperty("--progress",pct(dueCount,activeCount));
+  $("activeDots").innerHTML=Array.from({length:16},(_,i)=>`<i class="${i<Math.min(activeCount,16)?"on":""}"></i>`).join("");
+
+  const statusRows=[
+    ["open","In progress",""],
+    ["waiting","Waiting for an update","warn"],
+    ["awaiting_user_confirmation","Awaiting your confirmation","warn"],
+    ["resolved","Resolved","good"]
+  ];
+  $("caseStatusOverview").innerHTML=state.cases.length?statusRows.map(([key,label,tone])=>{
+    const count=state.cases.filter(c=>c.status===key).length;
+    return `<div class="overview-row"><span class="overview-dot ${tone}"></span><span>${label}</span><span class="overview-count">${count}</span></div>`;
+  }).join(""):'<p class="empty">No responsibilities yet. Add one or connect Gmail to start tracking.</p>';
+
+  const events=state.cases.flatMap(c=>(c.timeline||[]).map(e=>({...e,caseTitle:c.title})))
+    .sort((a,b)=>(Date.parse(b.time)||0)-(Date.parse(a.time)||0)).slice(0,5);
+  $("recentActivity").innerHTML=events.length?events.map(e=>`<div class="activity-row"><span class="activity-icon" aria-hidden="true">•</span><div><b>${clean(e.label)}</b><small>${clean(e.caseTitle)} · ${clean(e.time||"")}</small></div></div>`).join(""):'<p class="empty">No activity has been recorded yet.</p>';
 
   const slaMap=Object.fromEntries(((state.sla&&state.sla.cases)||[]).map(x=>[x.case_id,x]));
   const slaTag=id=>{const s=slaMap[id];return (!s||!s.escalation_tier)?"":` · <span class="sla-tag">Tier ${s.escalation_tier} (${s.days_overdue}d overdue)</span>`};
@@ -393,9 +632,11 @@ function render(){
   const q=($("caseFilter").value||"").trim().toLowerCase();
   const filtered=state.cases.filter(c=>!q||`${c.title} ${c.merchant||""} ${c.order_id||""}`.toLowerCase().includes(q));
   $("casesList").innerHTML=filtered.length?filtered.map(c=>
-    `<button class="case-item ${c.id===selected?"selected":""}" data-case="${clean(c.id)}">
-      <span><b>${clean(c.title)}</b><small>${clean(c.merchant||c.category||"personal")} · ${clean(c.source_type||"Manual")}${slaTag(c.id)}</small></span>
-      <span class="pill ${clean(c.status)}">${clean(c.status.replaceAll("_"," "))}</span>
+    `<button class="case-item case-row ${c.id===selected?"selected":""}" data-case="${clean(c.id)}" aria-label="View ${clean(c.title)}">
+      <span class="case-primary"><b>${clean(c.title)}</b><small>${clean(c.merchant||c.category||"personal")} · ${clean(c.source_type||"Manual")}${slaTag(c.id)}</small></span>
+      <span class="case-value ${c.amount===null||c.amount===undefined?"muted":""}">${c.amount!==null&&c.amount!==undefined?clean(c.amount):"—"}</span>
+      <span class="case-value case-deadline ${c.due_at?"":"muted"}">${clean(c.due_at||"No deadline")}</span>
+      <span class="pill case-status ${clean(c.status)}">${clean(c.status.replaceAll("_"," "))}</span>
     </button>`
   ).join(""):'<p class="empty">No matching cases. Scan Gmail or add one below.</p>';
   document.querySelectorAll("[data-case]").forEach(el=>el.onclick=()=>{selected=el.dataset.case;render()});
@@ -686,19 +927,141 @@ $("pluginForm").onsubmit=async e=>{
   }catch(e){pluginNote(e.message,true)}
 };
 
-document.querySelectorAll(".nav").forEach(a=>a.onclick=()=>{
-  document.querySelectorAll(".nav").forEach(x=>x.classList.remove("active"));
-  a.classList.add("active");
-  const t=a.dataset.tab;
-  $("tabApp").style.display=t==="app"?"block":"none";
-  $("tabInbox").style.display=t==="inbox"?"block":"none";
-  $("tabPlugins").style.display=t==="plugins"?"block":"none";
-  $("tabSeller").style.display=t==="seller"?"block":"none";
-  if(t==="plugins")loadPlugins();
-  if(t==="seller")loadSellerBotStatus();
-});
+let obsTimer=null,obsController=null,obsBusy=false,obsSnapshot=null;
+const OBS_REFRESH_MS=2000;
+function obsToken(){return sessionStorage.getItem("lifeanchor-observability-token")||""}
+function obsSetConnection(label,kind){$("obsConnection").textContent=label;$("obsConnection").className=`obs-status ${kind}`}
+function obsWindow(){return $("obsWindow").value||"1h"}
+async function obsFetch(path,token,signal){
+  const response=await fetch(path,{headers:{Authorization:`Bearer ${token}`},signal});
+  let payload={};try{payload=await response.json()}catch{}
+  if(!response.ok){const error=new Error(payload.detail||`Request failed (${response.status})`);error.status=response.status;throw error}
+  return payload;
+}
+function obsFormat(value,digits=0){return Number(value||0).toLocaleString(undefined,{maximumFractionDigits:digits})}
+function obsEmpty(target,message){$(target).innerHTML=`<p class="obs-empty">${clean(message)}</p>`}
+function obsLineChart(target,points,series,label,empty){
+  if(!points?.length||empty){obsEmpty(target,"No application API requests in this time window.");return}
+  const width=680,height=190,left=38,right=10,top=12,bottom=24,plotW=width-left-right,plotH=height-top-bottom;
+  const values=points.flatMap(p=>series.map(s=>Number(p[s.key])||0));
+  const max=Math.max(1,...values);const x=i=>left+(points.length<2?0:i/(points.length-1))*plotW;const y=v=>top+plotH-(Math.max(0,Number(v)||0)/max)*plotH;
+  const grid=[0,.33,.66,1].map(r=>{const gy=top+plotH*(1-r);return `<line x1="${left}" y1="${gy}" x2="${width-right}" y2="${gy}" stroke="#E2E4DA" stroke-width="1"/><text x="2" y="${gy+3}">${obsFormat(max*r,1)}</text>`}).join("");
+  const lines=series.map(s=>{
+    const coords=points.map((p,i)=>`${x(i).toFixed(1)},${y(p[s.key]).toFixed(1)}`).join(" ");
+    return `<polyline points="${coords}" fill="none" stroke="${s.color}" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>`;
+  }).join("");
+  $(target).innerHTML=`<svg class="obs-chart" viewBox="0 0 ${width} ${height}" role="img" aria-label="${clean(label)}">${grid}${lines}<text x="${left}" y="${height-4}">${clean(obsWindow())} ago</text><text x="${width-right-20}" y="${height-4}">now</text></svg>`;
+}
+function obsCell(row,value,className="") {const cell=document.createElement("td");cell.textContent=String(value??"");if(className)cell.className=className;row.appendChild(cell);return cell}
+function obsRenderEndpoints(){
+  if(!obsSnapshot)return;
+  const sort=$("obsEndpointSort").value||"requests";
+  const rows=(obsSnapshot.endpoints||[]).slice();
+  if(sort==="latency")rows.sort((a,b)=>b.p95_latency_ms-a.p95_latency_ms);
+  else if(sort==="errors")rows.sort((a,b)=>b.error_rate_percent-a.error_rate_percent||b.failed_requests-a.failed_requests);
+  else rows.sort((a,b)=>b.request_count-a.request_count);
+  const body=$("obsEndpointRows");body.replaceChildren();
+  if(!rows.length){const row=body.insertRow();const cell=row.insertCell();cell.colSpan=6;cell.className="obs-empty";cell.textContent="No endpoint activity in this reporting window.";return}
+  rows.slice(0,10).forEach(item=>{const row=body.insertRow();obsCell(row,item.endpoint,"obs-route");obsCell(row,obsFormat(item.request_count));obsCell(row,`${obsFormat(item.average_latency_ms,2)} ms`);obsCell(row,`${obsFormat(item.p95_latency_ms,2)} ms`);obsCell(row,obsFormat(item.failed_requests));obsCell(row,`${obsFormat(item.error_rate_percent,2)}%`)});
+}
+function obsRenderRequests(){
+  if(!obsSnapshot)return;
+  const method=$("obsMethodFilter").value,status=$("obsStatusFilter").value,route=$("obsRouteFilter").value;
+  const rows=(obsSnapshot.recent_requests||[]).filter(item=>(!method||item.method===method)&&(!status||`${Math.floor(item.status/100)}xx`===status)&&(!route||item.endpoint===route));
+  const body=$("obsRequestRows");body.replaceChildren();
+  if(!rows.length){const row=body.insertRow();const cell=row.insertCell();cell.colSpan=6;cell.className="obs-empty";cell.textContent="No requests match these filters in this reporting window.";return}
+  rows.forEach(item=>{
+    const row=body.insertRow();obsCell(row,new Date(item.timestamp).toLocaleTimeString());
+    const idCell=obsCell(row,String(item.request_id||"").slice(0,12),"obs-request-id");idCell.title=item.request_id||"";
+    obsCell(row,item.method);obsCell(row,item.endpoint,"obs-route");obsCell(row,item.status);obsCell(row,`${obsFormat(item.duration_ms,2)} ms`);
+  });
+}
+function obsRenderHealth(health){
+  const root=$("obsHealth");root.replaceChildren();
+  const entries=[
+    ["Application",health.application?.status==="available"?"Available":"Unavailable"],
+    ["Metrics collector",health.collector?.status==="available"?"Available":"Unavailable"],
+    ["Database",`${health.database?.configured_backend||"unknown"} · ${health.database?.health||"not checked"}`],
+    ...Object.entries(health.integrations||{}).map(([name,item])=>[name,`${item.configuration?.replaceAll("_"," ")||"unknown"} · ${item.health?.replaceAll("_"," ")||"not checked"}`]),
+  ];
+  entries.forEach(([name,value])=>{const item=document.createElement("div");item.className="obs-health-item";const title=document.createElement("b");title.textContent=name;const detail=document.createElement("span");detail.textContent=value;item.append(title,detail);root.appendChild(item)});
+}
+function obsRender(data,health){
+  obsSnapshot=data;
+  const m=data.summary||{};$("obsRpm").textContent=obsFormat(m.requests_last_60_seconds);$("obsFailures").textContent=obsFormat(m.failed_requests);
+  $("obsFailureSplit").textContent=`4xx ${obsFormat(m.client_errors_4xx)} · 5xx ${obsFormat(m.server_errors_5xx)}`;
+  $("obsErrorRate").textContent=`${obsFormat(m.error_rate_percent,2)}%`;$("obsAverage").textContent=`${obsFormat(m.average_latency_ms,2)} ms`;
+  $("obsP95").textContent=`${obsFormat(m.p95_latency_ms,2)} ms`;$("obsSessions").textContent=obsFormat(m.active_sessions_5_minutes);
+  const points=data.timeseries?.points||[],empty=Number(m.request_count||0)===0;
+  obsLineChart("obsTrafficChart",points,[{key:"request_count",color:"#75846B"}],"API requests by time bucket",empty);
+  obsLineChart("obsLatencyChart",points,[{key:"average_latency_ms",color:"#75846B"},{key:"p95_latency_ms",color:"#C58C32"}],"Average and P95 request latency by time bucket",empty);
+  obsLineChart("obsErrorsChart",points,[{key:"failed_requests",color:"#B84B42"}],"Failed API requests by time bucket",empty);
+  const distribution=m.status_distribution||{},total=Object.values(distribution).reduce((a,b)=>a+Number(b||0),0);
+  const colors={"2xx":"#75A77A","3xx":"#8DA9C4","4xx":"#D5A951","5xx":"#B84B42",other:"#9AA58A"};
+  const bar=$("obsStatusBar");bar.replaceChildren();bar.setAttribute("aria-label",`HTTP status distribution, ${total} requests`);
+  const legend=$("obsStatusLegend");legend.replaceChildren();
+  Object.entries({"2xx":distribution["2xx"]||0,"3xx":distribution["3xx"]||0,"4xx":distribution["4xx"]||0,"5xx":distribution["5xx"]||0,"Other":distribution.other||0}).forEach(([key,value])=>{
+    const segment=document.createElement("span");segment.style.width=`${total?Number(value)/total*100:0}%`;segment.style.background=colors[key==="Other"?"other":key];if(Number(value)>0)segment.title=`${key}: ${value}`;bar.appendChild(segment);
+    const label=document.createElement("div");label.textContent=key;const count=document.createElement("b");count.textContent=obsFormat(value);label.appendChild(count);legend.appendChild(label);
+  });
+  const routeSelect=$("obsRouteFilter"),selected=routeSelect.value;routeSelect.replaceChildren(new Option("Any endpoint",""));
+  (data.endpoints||[]).forEach(item=>routeSelect.add(new Option(item.endpoint,item.endpoint)));
+  if([...routeSelect.options].some(option=>option.value===selected))routeSelect.value=selected;
+  obsRenderEndpoints();obsRenderRequests();obsRenderHealth(health);
+  $("obsUpdated").textContent=`Last successful update ${new Date().toLocaleTimeString()}`;
+  $("obsDashboard").style.display="block";$("obsLoading").style.display="none";obsSetConnection("Live · updated now","connected");
+  $("obsAccessMessage").textContent="Connected. The token is held in this tab session only.";
+}
+async function refreshObservability(candidateToken=obsToken(),saveToken=false){
+  if(obsBusy||document.hidden)return;
+  if(!candidateToken){$("obsLoading").style.display="block";$("obsDashboard").style.display="none";obsSetConnection("Token required","waiting");return}
+  obsBusy=true;obsController=new AbortController();
+  try{
+    const query=`?window=${encodeURIComponent(obsWindow())}`;
+    const [data,health]=await Promise.all([
+      obsFetch(`/api/observability/summary${query}`,candidateToken,obsController.signal),
+      obsFetch("/api/observability/health",candidateToken,obsController.signal),
+    ]);
+    if(saveToken)sessionStorage.setItem("lifeanchor-observability-token",candidateToken);
+    if($("obsToken")&&!$("obsToken").value)$("obsToken").placeholder="Token connected for this tab";
+    obsRender(data,health);
+  }catch(error){
+    if(error.name==="AbortError")return;
+    obsSetConnection(navigator.onLine?"Disconnected":"Offline","disconnected");
+    $("obsUpdated").textContent=obsSnapshot?`Last successful update ${new Date().toLocaleTimeString()}`:"No successful update yet";
+    $("obsDashboard").style.display=obsSnapshot?"block":"none";$("obsLoading").style.display=obsSnapshot?"none":"block";
+    $("obsAccessMessage").textContent=error.status===503?"Backend token is not configured. Set OBSERVABILITY_TOKEN and try again.":error.status===401?"Token rejected. Check the operator-provided value.":`Connection failed: ${error.message}`;
+    if(error.status===401){sessionStorage.removeItem("lifeanchor-observability-token");$("obsToken").value=""}
+  }finally{obsBusy=false;obsController=null}
+}
+function scheduleObsPoll(){clearTimeout(obsTimer);if($("tabObservability").style.display==="none"||document.hidden||!obsToken())return;obsTimer=setTimeout(async()=>{await refreshObservability();scheduleObsPoll()},OBS_REFRESH_MS)}
+function stopObsPolling(){clearTimeout(obsTimer);obsTimer=null;if(obsController)obsController.abort()}
+function activateTab(tab,updateUrl=true){
+  const tabs={app:"tabApp",inbox:"tabInbox",plugins:"tabPlugins",seller:"tabSeller",observability:"tabObservability"};
+  document.querySelectorAll(".nav").forEach(link=>{const active=link.dataset.tab===tab;link.classList.toggle("active",active);if(active)link.setAttribute("aria-current","page");else link.removeAttribute("aria-current")});
+  Object.entries(tabs).forEach(([key,id])=>$(id).style.display=key===tab?"block":"none");
+  if(updateUrl)history.replaceState(null,"",tab==="observability"?"/observability":`#${tab}`);
+  if(tab==="app")refresh().catch(e=>note("Backend connection failed: "+e.message,true));
+  if(tab==="plugins")loadPlugins();if(tab==="seller")loadSellerBotStatus();
+  if(tab==="observability"){const saved=obsToken();if(saved)$("obsToken").placeholder="Token connected for this tab";refreshObservability(saved);scheduleObsPoll()}else stopObsPolling();
+}
+document.querySelectorAll(".nav").forEach(link=>link.onclick=event=>{event.preventDefault();activateTab(link.dataset.tab)});
+$("obsConnect").onclick=()=>refreshObservability($("obsToken").value.trim(),true);
+$("obsToken").onkeydown=event=>{if(event.key==="Enter")refreshObservability($("obsToken").value.trim(),true)};
+$("obsForget").onclick=()=>{sessionStorage.removeItem("lifeanchor-observability-token");$("obsToken").value="";$("obsToken").placeholder="Enter the operator-provided token";obsSnapshot=null;$("obsDashboard").style.display="none";$("obsLoading").style.display="block";$("obsLoading").innerHTML="<p class=\"empty\">Enter the observability token to load measured metrics.</p>";$("obsAccessMessage").textContent="Token cleared from this tab session.";obsSetConnection("Token required","waiting");stopObsPolling()};
+$("obsRefresh").onclick=()=>refreshObservability();$("obsWindow").onchange=()=>refreshObservability();
+$("obsEndpointSort").onchange=obsRenderEndpoints;["obsMethodFilter","obsStatusFilter","obsRouteFilter"].forEach(id=>$(id).onchange=obsRenderRequests);
+document.addEventListener("visibilitychange",()=>{if(document.hidden)stopObsPolling();else if($("tabObservability").style.display!=="none"){refreshObservability();scheduleObsPoll()}});
+window.addEventListener("offline",()=>obsSetConnection("Offline","disconnected"));window.addEventListener("online",()=>{if($("tabObservability").style.display!=="none")refreshObservability()});
 
-refresh().catch(e=>note("Backend connection failed: "+e.message,true));
+$("newResponsibility").onclick=()=>{
+  $("newCaseDrawer").open=true;
+  $("title").focus();
+  $("newCaseDrawer").scrollIntoView({behavior:"smooth",block:"center"});
+};
+
+const initialTab=location.pathname==="/observability"||location.hash==="#observability"?"observability":"app";
+activateTab(initialTab,false);
 </script>
 </body>
 </html>

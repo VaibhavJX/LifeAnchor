@@ -6,13 +6,13 @@ import json
 import os
 import secrets
 import sys
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
 
 import httpx
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.responses import FileResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
@@ -30,6 +30,7 @@ from .integrations.email_analyzer import (
 from .integrations.n8n_client import N8nNotConfiguredError, trigger_followup_workflow
 from .mcp_bridge import call_mcp, list_mcp_tools
 from .mcp_plugins import get_plugin, list_plugins, register_plugin, remove_plugin
+from .observability import COLLECTOR, RETENTION_SECONDS, ObservabilityMiddleware, bearer_token_matches, reporting_window
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -37,6 +38,7 @@ if str(ROOT) not in sys.path:
 
 import seller_test_bot
 app = FastAPI(title="LifeAnchor — MCP Follow-through", version="0.2")
+app.add_middleware(ObservabilityMiddleware)
 TRACE: list[dict[str, Any]] = []
 OAUTH_STATES: set[str] = set()
 GMAIL_READONLY_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
@@ -245,6 +247,97 @@ def integrations_status() -> dict[str, Any]:
         "google_calendar_configured": settings.google_calendar_configured,
         "elevenlabs_enabled": settings.elevenlabs_enabled,
         "n8n_enabled": settings.n8n_enabled,
+    }
+
+
+def require_observability_access(authorization: str | None = Header(default=None)) -> None:
+    """Require an operator-supplied bearer token for all observability data."""
+    get_settings()  # Load local .env in the same way as other runtime settings.
+    configured_token = os.environ.get("OBSERVABILITY_TOKEN", "").strip()
+    if not configured_token:
+        raise HTTPException(status_code=503, detail="Observability access is not configured")
+    if not bearer_token_matches(authorization, configured_token):
+        raise HTTPException(
+            status_code=401,
+            detail="Valid observability bearer token required",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+
+OBSERVABILITY_DEPENDENCIES = [Depends(require_observability_access)]
+
+
+@app.get("/api/observability/summary", dependencies=OBSERVABILITY_DEPENDENCIES)
+def observability_summary(window: str = Query(default="1h", pattern=r"^(15m|1h|24h)$")) -> dict[str, Any]:
+    seconds = reporting_window(window)
+    summary = COLLECTOR.summary(seconds)
+    return {
+        "window": window,
+        "summary": summary,
+        "timeseries": COLLECTOR.timeseries(seconds),
+        "status_distribution": summary["status_distribution"],
+        "endpoints": COLLECTOR.endpoints(seconds),
+        "recent_requests": COLLECTOR.requests(seconds, limit=50)["requests"],
+    }
+
+
+@app.get("/api/observability/timeseries", dependencies=OBSERVABILITY_DEPENDENCIES)
+def observability_timeseries(
+    window: str = Query(default="1h", pattern=r"^(15m|1h|24h)$"),
+    buckets: int = Query(default=60, ge=10, le=120),
+) -> dict[str, Any]:
+    return COLLECTOR.timeseries(reporting_window(window), buckets=buckets)
+
+
+@app.get("/api/observability/requests", dependencies=OBSERVABILITY_DEPENDENCIES)
+def observability_requests(
+    window: str = Query(default="1h", pattern=r"^(15m|1h|24h)$"),
+    method: str | None = Query(default=None, min_length=1, max_length=10, pattern=r"^[A-Za-z]+$"),
+    status_class: str | None = Query(default=None, pattern=r"^(2xx|3xx|4xx|5xx)$"),
+    endpoint: str | None = Query(default=None, min_length=1, max_length=160),
+    limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0, le=10_000),
+) -> dict[str, Any]:
+    return COLLECTOR.requests(
+        reporting_window(window),
+        method=method,
+        status_class=status_class,
+        endpoint=endpoint,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@app.get("/api/observability/endpoints", dependencies=OBSERVABILITY_DEPENDENCIES)
+def observability_endpoints(
+    window: str = Query(default="1h", pattern=r"^(15m|1h|24h)$"),
+    sort: str = Query(default="requests", pattern=r"^(requests|latency|errors)$"),
+) -> dict[str, Any]:
+    return {"window": window, "endpoints": COLLECTOR.endpoints(reporting_window(window), sort=sort)}
+
+
+@app.get("/api/observability/health", dependencies=OBSERVABILITY_DEPENDENCIES)
+def observability_health() -> dict[str, Any]:
+    settings = get_settings()
+
+    def integration_configured(configured: bool) -> dict[str, str]:
+        return {"configuration": "configured" if configured else "not_configured", "health": "not_checked"}
+
+    return {
+        "checked_at": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
+        "application": {"status": "available"},
+        "collector": {"status": "available", "retained_request_count": COLLECTOR.summary(RETENTION_SECONDS)["request_count"]},
+        "database": {
+            "configured_backend": "postgresql" if settings.database_url else "sqlite",
+            "health": "not_checked",
+        },
+        "integrations": {
+            "gmail": integration_configured(settings.gmail_live_configured),
+            "google_calendar": integration_configured(settings.google_calendar_configured),
+            "gemini": integration_configured(bool(os.environ.get("GEMINI_API_KEY", "").strip())),
+            "elevenlabs": integration_configured(settings.elevenlabs_enabled),
+            "n8n": integration_configured(settings.n8n_enabled),
+        },
     }
 
 
@@ -942,6 +1035,11 @@ def api_sync_plugin(plugin_id: str, item: PluginSyncRequest | None = None) -> di
         "skipped_count": skipped,
         "case_id": (created_ids or updated_ids or [None])[0],
     }
+
+
+@app.get("/observability", include_in_schema=False)
+def observability_page() -> FileResponse:
+    return FileResponse(ROOT / "frontend" / "index.html")
 
 
 @app.get("/")

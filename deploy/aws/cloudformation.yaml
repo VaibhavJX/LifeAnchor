@@ -3,7 +3,7 @@ Description: >
   LifeAnchor single-Region AWS deployment on Amazon ECS Fargate with an
   Application Load Balancer, Amazon ECR repository, CloudWatch Logs, and
   optional AWS Secrets Manager references for Gmail read-only MCP, ElevenLabs,
-  and n8n.
+  n8n, Gemini and observability access.
 
 Parameters:
   VpcId:
@@ -61,6 +61,10 @@ Parameters:
     Type: String
     Default: ""
     Description: Optional Secrets Manager ARN containing SELLER_EMAIL, SELLER_APP_PASSWORD, TEST_RECIPIENT_EMAIL JSON keys.
+  ObservabilitySecretArn:
+    Type: String
+    Default: ""
+    Description: Optional Secrets Manager ARN containing OBSERVABILITY_TOKEN JSON key.
   EnableCloudFront:
     Type: String
     Default: "false"
@@ -75,6 +79,7 @@ Conditions:
   HasN8nSecret: !Not [!Equals [!Ref N8nSecretArn, ""]]
   HasGeminiSecret: !Not [!Equals [!Ref GeminiSecretArn, ""]]
   HasSellerBotSecret: !Not [!Equals [!Ref SellerBotSecretArn, ""]]
+  HasObservabilitySecret: !Not [!Equals [!Ref ObservabilitySecretArn, ""]]
   HasCustomRedirectUri: !Not [!Equals [!Ref GmailRedirectUri, ""]]
   UseCloudFront: !Equals [!Ref EnableCloudFront, "true"]
 
@@ -268,6 +273,16 @@ Resources:
                   Action: secretsmanager:GetSecretValue
                   Resource: !Ref SellerBotSecretArn
           - !Ref AWS::NoValue
+        - !If
+          - HasObservabilitySecret
+          - PolicyName: ReadObservabilitySecret
+            PolicyDocument:
+              Version: "2012-10-17"
+              Statement:
+                - Effect: Allow
+                  Action: secretsmanager:GetSecretValue
+                  Resource: !Ref ObservabilitySecretArn
+          - !Ref AWS::NoValue
 
   TaskRole:
     Type: AWS::IAM::Role
@@ -431,6 +446,7 @@ Resources:
                 ValueFrom: !Sub "${GeminiSecretArn}:GEMINI_API_KEY::"
               - !Ref AWS::NoValue
             - !If
+<<<<<<< HEAD
               - HasSellerBotSecret
               - Name: SELLER_EMAIL
                 ValueFrom: !Sub "${SellerBotSecretArn}:SELLER_EMAIL::"
@@ -444,6 +460,11 @@ Resources:
               - HasSellerBotSecret
               - Name: TEST_RECIPIENT_EMAIL
                 ValueFrom: !Sub "${SellerBotSecretArn}:TEST_RECIPIENT_EMAIL::"
+              - !Ref AWS::NoValue
+            - !If
+              - HasObservabilitySecret
+              - Name: OBSERVABILITY_TOKEN
+                ValueFrom: !Sub "${ObservabilitySecretArn}:OBSERVABILITY_TOKEN::"
               - !Ref AWS::NoValue
           LogConfiguration:
             LogDriver: awslogs
